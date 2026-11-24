@@ -9,18 +9,18 @@ Short top page now; deeper pages when user opens their links. Local server shows
 
 ## 1. Investigate, write topic
 
-**No question:** List topic subdirs in `local_docs/lazy-wiki/` (ignore files); show each `index.md`’s `# title` if present. If any exist, ask whether to start a new lazy-wiki (then ask its question) or load one (**Resume**); otherwise ask for the question. Use the ask tool if available, else ask in chat.
+**No question:** List topic subdirs in `<root>` (ignore files); show each `index.md`’s `# title` if present. If any exist, ask whether to start a new lazy-wiki (then ask its question) or load one (**Resume**); otherwise ask for the question. Use the ask tool if available, else ask in chat.
 
 Investigate fully first; format rules limit pages, not reading.
 
-Topic dir: `local_docs/lazy-wiki/<topic>/` (kebab-case) in repo; later sessions resume it. Before first write `git check-ignore -q local_docs/` must succeed, else stop and tell user. Never commit there.
+`<root>` = `$LAZY_WIKI_ROOT` if set, else `local_docs/lazy-wiki/`; relative to repo root. Topic dir: `<root>/<topic>/` (kebab-case); later sessions resume it. If `<root>` is inside the repo, before first write `git check-ignore -q <root>/` must succeed, else stop and tell user (the server also refuses to start). Never commit there.
 
 Write:
 
 - `_notes.md`: terse raw findings: commit (`git rev-parse --short HEAD`), files, functions, call paths, open questions. Your memory across compaction and sessions.
 - `index.md`: top page, format below.
 
-**Resume** in new session: start server (§3) with the topic. If `local_docs/lazy-wiki/server.pid` names a live process (`kill -0 <pid>`), the old server sends requests to its own session: offer to `kill <pid>` it first. Read `_notes.md` before writing. If `git diff --stat <notes commit> HEAD` touches cited files, name possibly stale pages.
+**Resume** in new session: start server (§3) with the topic. A live old server (`kill -0 <pid>`) sends requests to its own session: offer to `kill <pid>` it. Find it in `<root>/server.pid`: first line before you start one, `previous <pid> <url>` line after (Claude starts one on invoke). Read `_notes.md` before writing. If `git diff --stat <notes commit> HEAD` touches cited files, name possibly stale pages.
 
 ## 2. Page format
 
@@ -48,7 +48,7 @@ Link to missing page = stub; server generates only linked stubs, so targets are 
 
 ## 3. Start server (opens browser)
 
-Script: `<this-skill>/scripts/lazy_wiki.py` (stdlib only; `<this-skill>` = this file's dir). Run from repo root after writing `index.md`; serves `local_docs/lazy-wiki/` on `127.0.0.1`, free port; one per session, all repo topics. Opens `<URL><topic>/` in a terminal-browser beside you (herdr: split of your own pane), else default browser.
+Script: `<this-skill>/scripts/lazy_wiki.py` (stdlib only; `<this-skill>` = this file's dir). Run from repo root after writing `index.md`; serves `<root>` on `127.0.0.1`, free port; one per session, all repo topics. Opens `<URL><topic>/` in a terminal-browser beside you (herdr: split of your own pane), else default browser.
 
 Tool `lazy_wiki_start` available (pi/omp extension): call it with the topic; requests arrive as `LAZYWIKI <request>` follow-ups. Claude Code: see `references/claude.md`. omp without the extension: see `references/omp.md`. Else:
 
@@ -65,7 +65,7 @@ Output `lazy-wiki: url <URL> root <dir> wake <mode> pid <pid>`. Wake mode = how 
 Then, while user reads, pre-write only up to 3 `Dig deeper` pages: those most likely opened or most needed to trust the answer. Rest stay stubs, generated on demand.
 Chat: URL and topic only; never repeat page content.
 
-Stop: **Stop server** button, or `kill <pid>` (pid and URL in `local_docs/lazy-wiki/server.pid`). Never `pkill -f lazy_wiki.py`: other sessions run own servers.
+Stop: **Stop server** button, or `kill <pid>` (pid and URL in `<root>/server.pid`). Never `pkill -f lazy_wiki.py`: other sessions run own servers.
 
 ## 4. Handle requests
 
@@ -83,4 +83,4 @@ For `generate`:
 3. Parent wrong → fix parent, add `Corrected: ...` under its Caveats.
 4. No chat reply; the open page reloads itself. Report only failures or blockers in chat.
 
-Ignore paths outside server root (default `local_docs/lazy-wiki/`).
+Ignore paths outside `<root>`.

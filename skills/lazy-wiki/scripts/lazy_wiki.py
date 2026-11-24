@@ -272,6 +272,7 @@ def doc(title, body, refresh=False, markdown=False, mtime=None, copy=None, page=
     copy = COPY.format(label=copy[0], text=html.escape(copy[1])) if copy else ""
     extra = banner = ""
     if page:
+        copy = '<button onclick="location.href=\'/\'">Topics</button>' + copy
         lw = json.dumps({"token": TOKEN, "topic": page[0], "page": page[1]})
         extra = f"<script>const LW = {lw};</script>{ACTIONS}"
     if warnings:
@@ -342,8 +343,12 @@ class Handler(BaseHTTPRequestHandler):
         parts = [p for p in raw.split("/") if p]
         if not parts:
             topics = sorted((d for d in ROOT.iterdir() if d.is_dir()), key=lambda d: -d.stat().st_mtime)
+            # A new topic dir bumps ROOT; its first page bumps the topic dir.
+            mtime = str(max([ROOT.stat().st_mtime_ns] + [d.stat().st_mtime_ns for d in topics]))
+            if query == "mtime":
+                return self.reply(200, mtime, ctype="text/plain")
             return self.reply(200, doc("lazy-wiki", html.escape("# lazy-wiki\n" + ("\n".join(
-                f"- [{d.name}]({d.name}/)" for d in topics) or "No topics yet.")), markdown=True))
+                f"- [{d.name}]({d.name}/)" for d in topics) or "No topics yet.")), markdown=True, mtime=mtime))
         topic, page = parts[0], (parts[1] if len(parts) > 1 else "index").removesuffix(".md")
         if len(parts) > 2 or not NAME.match(topic) or not NAME.match(page):
             return self.reply(404, doc("not found", "Not found."))
@@ -374,10 +379,11 @@ class Handler(BaseHTTPRequestHandler):
             notify(f"generate {path}")
         request = f"[lazy-wiki] generate {path}"
         hint = (f"No agent connection: click Copy request and paste it into the agent chat:\n{request}" if MODE == "none"
-                else f"Requested from the agent {int(time.time() - since)} s ago.")
+                else f"Requested from the agent {int(time.time() - since)} s ago. "
+                     f"Re-sent every {REWAKE_S // 60} min; if nothing comes, Copy request and paste it into the agent chat.")
         self.reply(202, doc(f"generating {page}", html.escape(
             f"Generating {topic}/{page}.md\n{hint}\nThis page reloads every 3 s. Reload by hand if your browser ignores refresh."),
-            refresh=True, copy=("Copy request", request) if MODE == "none" else None))
+            refresh=True, copy=("Copy request", request)))
 
     def log_message(self, fmt, *args):
         pass
@@ -386,7 +392,8 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     global ROOT, MODE, URL
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--root", type=Path, default=Path("local_docs/lazy-wiki"), help="default: relative to the repo root (cwd)")
+    ap.add_argument("--root", type=Path, default=Path(os.environ.get("LAZY_WIKI_ROOT") or "local_docs/lazy-wiki"),
+                    help="default: env LAZY_WIKI_ROOT, else local_docs/lazy-wiki; relative to the repo root (cwd)")
     ap.add_argument("--port", type=int, default=0, help="0 picks a free port")
     ap.add_argument("--topic", help="topic to open in the browser on startup (default: the topic list)")
     ap.add_argument("--no-open", action="store_true", default=bool(os.environ.get("LAZY_WIKI_NO_OPEN")),
@@ -395,12 +402,26 @@ def main():
                     help="print requests to stdout; only when the harness watches it (omp service notify)")
     args = ap.parse_args()
     ROOT = args.root.expanduser().resolve()
+    try:  # exit 1 = inside the repo and not ignored; 128 = outside any repo
+        near = next(d for d in (ROOT, *ROOT.parents) if d.is_dir())  # git compares real paths; ROOT may not exist yet
+        if subprocess.run(["git", "-C", near, "check-ignore", "-q", ROOT], capture_output=True).returncode == 1:
+            sys.exit(f"lazy-wiki: {ROOT} is in the repo but not git-ignored; ignore it or set LAZY_WIKI_ROOT")
+    except OSError:
+        pass  # no git: nothing to commit by mistake
     ROOT.mkdir(parents=True, exist_ok=True)
     MODE = wake_mode(args.notify_stdout)
     srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     URL = f"http://127.0.0.1:{srv.server_port}/"
     pidfile = ROOT / "server.pid"  # lets a later session find and stop this server
-    pidfile.write_text(f"{os.getpid()}\n{URL}\n")
+    previous = ""
+    try:  # a server still running keeps sending its browser's requests to its own session
+        old_pid, old_url = pidfile.read_text().split("\n")[:2]
+        os.kill(int(old_pid), 0)
+        previous = f"previous {old_pid} {old_url}\n"
+        log(f"another server is still running: pid {old_pid} {old_url}")
+    except (OSError, ValueError):
+        pass
+    pidfile.write_text(f"{os.getpid()}\n{URL}\n{previous}")
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # run the cleanup below on kill
     log(f"url {URL} root {ROOT} wake {MODE} pid {os.getpid()}")
     if not args.no_open:

@@ -35,8 +35,14 @@ claude plugin install lazy-wiki@lazy-wiki
 
 Dev: `claude --plugin-dir ~/code/lazy-wiki`
 
+Bump `version` in `.claude-plugin/plugin.json` with every change: installs are cached per version (cache path `plugins/cache/lazy-wiki/lazy-wiki/<version>/`).
+
 ## Test
 
 `python3 skills/lazy-wiki/scripts/test_lazy_wiki.py`
 
 `LAZY_WIKI_NO_OPEN=1` keeps the server from opening a browser.
+
+## Config
+
+`LAZY_WIKI_ROOT` sets where pages live (default `local_docs/lazy-wiki`, relative to the repo root). Set it where the agent and its plugin monitor both see it, e.g. your shell profile.

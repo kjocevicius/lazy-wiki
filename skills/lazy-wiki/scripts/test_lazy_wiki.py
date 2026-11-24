@@ -49,6 +49,9 @@ class LazyWiki(unittest.TestCase):
         self.assertIn(f'data-text="[lazy-wiki] generate {(self.root / "t" / "a.md").resolve()}"', body)  # wake none: user pastes it
         self.assertEqual(get(self.url + "t/b.md")[0], 404)  # not linked: never generated
         self.assertEqual(get(self.url + "t/..%2fx")[0], 404)
+        before = get(self.url + "?mtime")[1]
+        (self.root / "u").mkdir()
+        self.assertNotEqual(get(self.url + "?mtime")[1], before)  # topic list reloads on a new topic
         (self.root / "t" / "a.md").write_text("# A <b>\n")
         code, body = get(self.url + "t/a")
         self.assertEqual(code, 200)
@@ -75,6 +78,26 @@ class LazyWiki(unittest.TestCase):
         post(token).close()
         self.assertEqual(p.wait(timeout=5), 0)
         self.assertFalse((self.root / "server.pid").exists())
+
+    def test_previous_server(self):
+        self.start()
+        first = (self.root / "server.pid").read_text().split("\n")[:2]
+        p = subprocess.Popen([sys.executable, SCRIPT, "--root", self.root, "--no-open"], env=ENV, text=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(p.communicate)
+        self.addCleanup(p.kill)
+        self.assertIn("another server is still running", p.stderr.readline())
+        p.stderr.readline()  # url line: pidfile written
+        self.assertEqual((self.root / "server.pid").read_text().split("\n")[2], f"previous {first[0]} {first[1]}")
+
+    def test_not_ignored_root(self):
+        repo = Path(tempfile.mkdtemp())
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        env = {**ENV, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "XDG_CONFIG_HOME": str(repo)}  # no user ignores
+        r = subprocess.run([sys.executable, SCRIPT, "--no-open"], cwd=repo, env=env, capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not git-ignored", r.stderr)
+        self.assertFalse((repo / "local_docs").exists())
 
     def test_notify_stdout(self):
         p = self.start("--notify-stdout")

@@ -3,7 +3,7 @@
 // (`LAZYWIKI <request>` on its stdout) reach the agent as user messages.
 import { type ChildProcess, spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -82,7 +82,7 @@ export default function (pi: ExtensionAPI) {
 		loadMode: "essential", // omp hides new extension tools behind tool search otherwise
 		parameters: {
 			type: "object",
-			properties: { topic: { type: "string", description: "Topic dir under local_docs/lazy-wiki/ to open (optional)" } },
+			properties: { topic: { type: "string", description: "Topic dir under the lazy-wiki root to open (optional)" } },
 		},
 		async execute(_id: string, params: { topic?: string }, _signal: unknown, _onUpdate: unknown, ctx: ExtensionContext) {
 			const url = await (ready ??= start(ctx, params.topic));
@@ -104,7 +104,7 @@ export default function (pi: ExtensionAPI) {
 	let watched: string | undefined;
 	pi.on("session_start", (_e, ctx: ExtensionContext) => {
 		if (!ctx.hasUI) return;
-		const pidfile = join(ctx.cwd, "local_docs", "lazy-wiki", "server.pid");
+		const pidfile = resolve(ctx.cwd, process.env.LAZY_WIKI_ROOT || "local_docs/lazy-wiki", "server.pid");
 		const poll = () => {
 			if (child) return watched = undefined; // own child renders itself
 			let url: string | undefined;
