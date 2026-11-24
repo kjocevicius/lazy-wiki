@@ -8,7 +8,7 @@ Answer a question about an existing system as a short BLUF page with “dig deep
 
 ## Install
 
-`skillshare install OWNER/lazy-wiki/skills/lazy-wiki -g` (replace `OWNER` with the GitHub owner; SSH access is needed because this repo is private).
+`skillshare install kjocevicius/lazy-wiki/skills/lazy-wiki -g` (SSH access is needed because this repo is private).
 
 ## Test
 
