@@ -2,7 +2,8 @@
 // Tool `lazy_wiki_start` runs the page server as a child of the session; browser requests
 // (`LAZYWIKI <request>` on its stdout) reach the agent as user messages.
 import { type ChildProcess, spawn } from "node:child_process";
-import { basename } from "node:path";
+import { readFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -97,6 +98,31 @@ export default function (pi: ExtensionAPI) {
 		description: "Answer a question as a lazy-wiki page (lazy-wiki skill)",
 		handler: async (args: string, ctx: ExtensionContext) => send(ctx, `Use the lazy-wiki skill. ${args}`.trim()),
 	});
+
+	// Servers started elsewhere (a headless subagent, another shell) are found via the pidfile lazy_wiki.py writes.
+	let timer: NodeJS.Timeout | undefined;
+	let watched: string | undefined;
+	pi.on("session_start", (_e, ctx: ExtensionContext) => {
+		if (!ctx.hasUI) return;
+		const pidfile = join(ctx.cwd, "local_docs", "lazy-wiki", "server.pid");
+		const poll = () => {
+			if (child) return watched = undefined; // own child renders itself
+			let url: string | undefined;
+			try {
+				const [pid, u] = readFileSync(pidfile, "utf8").split("\n");
+				process.kill(Number(pid), 0);
+				url = u;
+			} catch {}
+			if (url === watched) return;
+			watched = url;
+			ctx.ui.setStatus("lazy-wiki", url && "wiki ●");
+			ctx.ui.setWidget("lazy-wiki", url && [`lazy-wiki · ${link(url)}`]);
+		};
+		clearInterval(timer);
+		const host: { setInterval?: typeof setInterval } = ctx; // omp-only; its timers die with the session
+		timer = (host.setInterval?.bind(ctx) ?? setInterval)(poll, 2000);
+	});
+	pi.on("session_shutdown", () => clearInterval(timer));
 
 	pi.on("session_shutdown", stop);
 }
