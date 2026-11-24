@@ -50,7 +50,7 @@ Link to missing page = stub; server generates only linked stubs, so targets are 
 
 Script: `<this-skill>/scripts/lazy_wiki.py` (stdlib only; `<this-skill>` = this file's dir). Run from repo root after writing `index.md`; serves `local_docs/lazy-wiki/` on `127.0.0.1`, free port; one per session, all repo topics. Opens `<URL><topic>/` in a terminal-browser beside you (herdr: split of your own pane), else default browser.
 
-omp: see `references/omp.md`. Else:
+Tool `lazy_wiki_start` available (pi/omp extension): call it with the topic; requests arrive as `LAZYWIKI <request>` follow-ups. Claude Code: see `references/claude.md`. omp without the extension: see `references/omp.md`. Else:
 
 ```bash
 log=$(mktemp); nohup python3 <this-skill>/scripts/lazy_wiki.py --topic <topic> >"$log" 2>&1 & sleep 1; cat "$log"

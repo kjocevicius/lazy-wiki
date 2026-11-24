@@ -5,13 +5,38 @@ Answer a question about an existing system as a short BLUF page with “dig deep
 ## Layout
 
 - `skills/lazy-wiki/` — skill instructions, references, and scripts
+- `extensions/lazy-wiki.ts` + `package.json` — pi/omp extension (tool `lazy_wiki_start`, `/lazy-wiki`)
+- `.claude-plugin/`, `monitors/` — Claude Code plugin
 
 ## Install
 
 `skillshare install kjocevicius/lazy-wiki/skills/lazy-wiki -g` (SSH access is needed because this repo is private).
 
+The pi, omp and Claude Code installs below bring the skill along with the extension or plugin. Don't also sync lazy-wiki to the same agent via skillshare: the skill would be duplicated (in Claude the plugin's is `/lazy-wiki:lazy-wiki`, and only that one starts the monitor).
+
+### pi
+
+`pi install git:git@github.com:kjocevicius/lazy-wiki`
+
+Dev: `pi install ~/code/lazy-wiki`
+
+### omp
+
+`omp plugin install git:git@github.com:kjocevicius/lazy-wiki`
+
+Dev: add `extensions: [~/code/lazy-wiki]` to `~/.omp/agent/config.yml`.
+
+### Claude Code
+
+```bash
+claude plugin marketplace add git@github.com:kjocevicius/lazy-wiki
+claude plugin install lazy-wiki@lazy-wiki
+```
+
+Dev: `claude --plugin-dir ~/code/lazy-wiki`
+
 ## Test
 
 `python3 skills/lazy-wiki/scripts/test_lazy_wiki.py`
 
-Plugins for pi/omp/Claude are planned.
+`LAZY_WIKI_NO_OPEN=1` keeps the server from opening a browser.

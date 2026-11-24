@@ -389,7 +389,8 @@ def main():
     ap.add_argument("--root", type=Path, default=Path("local_docs/lazy-wiki"), help="default: relative to the repo root (cwd)")
     ap.add_argument("--port", type=int, default=0, help="0 picks a free port")
     ap.add_argument("--topic", help="topic to open in the browser on startup (default: the topic list)")
-    ap.add_argument("--no-open", action="store_true", help="don't open a browser")
+    ap.add_argument("--no-open", action="store_true", default=bool(os.environ.get("LAZY_WIKI_NO_OPEN")),
+                    help="don't open a browser (also set by env LAZY_WIKI_NO_OPEN)")
     ap.add_argument("--notify-stdout", action="store_true",
                     help="print requests to stdout; only when the harness watches it (omp service notify)")
     args = ap.parse_args()

@@ -1,0 +1,102 @@
+// lazy-wiki for pi and omp (same factory, no runtime imports from either host).
+// Tool `lazy_wiki_start` runs the page server as a child of the session; browser requests
+// (`LAZYWIKI <request>` on its stdout) reach the agent as user messages.
+import { type ChildProcess, spawn } from "node:child_process";
+import { basename } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+
+const SCRIPT = fileURLToPath(new URL("../skills/lazy-wiki/scripts/lazy_wiki.py", import.meta.url));
+const link = (url: string) => `\x1b]8;;${url}\x07${url}\x1b]8;;\x07`; // omp drops OSC 8 from setStatus, so only the widget links
+
+export default function (pi: ExtensionAPI) {
+	let child: ChildProcess | undefined;
+	let ready: Promise<string> | undefined;
+
+	// pi throws when streaming without deliverAs; omp queues instead of starting a turn when deliverAs is set while idle.
+	const send = async (ctx: ExtensionContext, text: string) => {
+		try {
+			await pi.sendUserMessage(text, ctx.isIdle() ? undefined : { deliverAs: "followUp" });
+		} catch (e) {
+			ctx.ui.notify(`lazy-wiki: could not deliver request: ${e}`, "error");
+		}
+	};
+
+	const stop = () => {
+		const proc = child;
+		child = ready = undefined;
+		proc?.kill();
+	};
+
+	const start = (ctx: ExtensionContext, topic?: string) => {
+		const { promise, resolve, reject } = Promise.withResolvers<string>();
+		const proc = spawn("python3", [SCRIPT, "--notify-stdout", ...(topic ? ["--topic", topic] : [])], {
+			cwd: ctx.cwd,
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		child = proc;
+		let url = "";
+		let sent = 0;
+		let lastErr = "";
+		const show = (last = "") => {
+			if (!ctx.hasUI) return;
+			ctx.ui.setStatus("lazy-wiki", "wiki ●");
+			ctx.ui.setWidget("lazy-wiki", [`lazy-wiki · ${link(url)}${last}`]);
+		};
+		createInterface({ input: proc.stderr! }).on("line", (line) => {
+			const m = /^lazy-wiki: url (\S+)/.exec(line);
+			if (!m) return void (lastErr = line);
+			url = m[1];
+			show();
+			resolve(url);
+		});
+		createInterface({ input: proc.stdout! }).on("line", (line) => {
+			if (!line.startsWith("LAZYWIKI ")) return;
+			const [verb, path = ""] = line.slice(9).split(" ");
+			show(` · request ${++sent}: ${verb} ${basename(path.replace(/:$/, ""))}`);
+			void send(ctx, line);
+		});
+		const gone = (why: string) => {
+			reject(new Error(why));
+			if (child !== proc) return; // stop() already ran
+			child = ready = undefined;
+			if (ctx.hasUI) {
+				ctx.ui.setStatus("lazy-wiki", undefined);
+				ctx.ui.setWidget("lazy-wiki", undefined);
+			}
+		};
+		proc.on("error", (e) => gone(String(e)));
+		proc.on("exit", (code) => gone(`lazy_wiki.py exited (${code}): ${lastErr}`));
+		return promise;
+	};
+
+	pi.registerTool({
+		name: "lazy_wiki_start",
+		label: "lazy-wiki",
+		description:
+			"Start the lazy-wiki page server for this session (once) and open it in a browser. Returns the page URL. " +
+			"Browser requests then arrive as user messages 'LAZYWIKI <request>'; handle them as the lazy-wiki skill says.",
+		promptSnippet: "Start the lazy-wiki page server and open a topic in the browser",
+		loadMode: "essential", // omp hides new extension tools behind tool search otherwise
+		parameters: {
+			type: "object",
+			properties: { topic: { type: "string", description: "Topic dir under local_docs/lazy-wiki/ to open (optional)" } },
+		},
+		async execute(_id: string, params: { topic?: string }, _signal: unknown, _onUpdate: unknown, ctx: ExtensionContext) {
+			const url = await (ready ??= start(ctx, params.topic));
+			const page = params.topic ? `${url}${params.topic}/` : url;
+			return {
+				content: [{ type: "text", text: `lazy-wiki running: ${page}\nRequests arrive as 'LAZYWIKI <request>' user messages.` }],
+				details: { url: page },
+			};
+		},
+	});
+
+	pi.registerCommand("lazy-wiki", {
+		description: "Answer a question as a lazy-wiki page (lazy-wiki skill)",
+		handler: async (args: string, ctx: ExtensionContext) => send(ctx, `Use the lazy-wiki skill. ${args}`.trim()),
+	});
+
+	pi.on("session_shutdown", stop);
+}

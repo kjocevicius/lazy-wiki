@@ -1,6 +1,6 @@
-# lazy-wiki in omp
+# lazy-wiki in omp without the extension
 
-Start server as bash service; omp delivers requests as follow-ups:
+Only when tool `lazy_wiki_start` is missing (extension not installed). Start the server as a bash service; omp delivers requests as follow-ups:
 
 - command: `python3 <this-skill>/scripts/lazy_wiki.py --notify-stdout --topic <topic>` (from repo root)
 - name `lazy-wiki`, `ready.log: "lazy-wiki: url"`, `notify: "^LAZYWIKI "`
