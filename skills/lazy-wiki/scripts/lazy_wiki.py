@@ -124,7 +124,7 @@ def lint(md):
         elif line.startswith("## "):
             sec = line[3:].strip().lower()
             sections.add(sec)
-        elif line.strip() and not line.startswith(("# ", "commit ")) and sec not in ("dig deeper", "pages"):
+        elif line.strip() and not line.startswith(("# ", "commit ")) and sec != "dig deeper":
             counts[sec] = counts.get(sec, 0) + 1
     out = [] if "answer" in sections else ["no ## Answer section"]
     for name, limit in (("answer", 5), ("details", 5), ("caveats", 4)):
@@ -190,6 +190,8 @@ button{background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6
 #ask input{flex:1;background:#161b22;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:6px 10px}
 #sel{position:absolute;z-index:9}
 #lint{background:#3b2e00;border:1px solid #9e6a03;border-radius:6px;padding:6px 10px;margin:8px 0}
+nav{font-size:13px;margin-top:24px;border-top:1px solid #30363d}nav ul{padding-left:1.2em}
+@media(min-width:1360px){nav{position:fixed;top:48px;left:16px;width:calc(50vw - 470px);max-width:320px;max-height:calc(100vh - 140px);overflow:auto;margin:0;border:0}}
 </style>"""
 # The token stops other websites from posting a stop request to this localhost port.
 TOKEN = secrets.token_urlsafe(16)
@@ -205,6 +207,8 @@ marked.use({renderer: {html: ({text}) => text.replace(/&/g, "&amp;").replace(/</
 const src = document.getElementById("md"), out = document.createElement("article");
 out.innerHTML = marked.parse(src.textContent);
 src.replaceWith(out);
+const tree = document.getElementById("nav");  // page tree: sidebar on wide screens, below the page otherwise
+if (tree) { const nav = document.createElement("nav"); nav.innerHTML = marked.parse(tree.textContent); tree.replaceWith(nav); }
 const blocks = out.querySelectorAll("code.language-mermaid");
 if (blocks.length) {
   try {
@@ -266,7 +270,7 @@ document.querySelectorAll(".fix").forEach(b => b.onclick = () => act("change", "
 MARKED = (Path(__file__).with_name("marked.min.js")).read_text()
 
 
-def doc(title, body, refresh=False, markdown=False, mtime=None, copy=None, page=None, warnings=()):
+def doc(title, body, refresh=False, markdown=False, mtime=None, copy=None, page=None, warnings=(), nav=""):
     """page: (topic, name) of a written page; adds the ask box, selection button and limit banner."""
     meta = '<meta http-equiv="refresh" content="3">' if refresh else ""
     copy = COPY.format(label=copy[0], text=html.escape(copy[1])) if copy else ""
@@ -280,7 +284,7 @@ def doc(title, body, refresh=False, markdown=False, mtime=None, copy=None, page=
         banner = f'<div id="lint">Page format: {w} <button class="fix" data-text="{w}">Fix</button></div>'
     return (f'<!doctype html><meta charset="utf-8">{meta}<title>{html.escape(title)}</title>{STYLE}'
             f'<div id="bar">{copy}{STOP}</div>{banner}'
-            f'<pre id="md">{body}</pre>{RENDER if markdown else ""}{LIVE.format(mtime=mtime) if mtime else ""}{extra}')
+            f'<pre id="md">{body}</pre>{f'<pre id="nav">{nav}</pre>' if nav else ""}{RENDER if markdown else ""}{LIVE.format(mtime=mtime) if mtime else ""}{extra}')
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -363,10 +367,9 @@ class Handler(BaseHTTPRequestHandler):
             if query == "mtime":
                 return self.reply(200, mtime, ctype="text/plain")
             md = path.read_text(errors="replace")
-            text, tree = md, page_tree(topic_dir, page)
-            if "\n" in tree:  # only once there is more than one page
-                text += f"\n\n## Pages\n\n{tree}\n"
-            return self.reply(200, doc(f"{topic}/{page}", html.escape(text), markdown=True, mtime=mtime,
+            tree = page_tree(topic_dir, page)
+            nav = html.escape(f"**Pages**\n\n{tree}\n") if "\n" in tree else ""  # only once there is more than one page
+            return self.reply(200, doc(f"{topic}/{page}", html.escape(md), markdown=True, mtime=mtime, nav=nav,
                                        copy=("Copy path", str(path)), page=(topic, page), warnings=lint(md)))
         if not topic_dir.is_dir() or not is_stub(topic_dir, page):
             return self.reply(404, doc("not found", "Not found. Only pages linked from an existing page are generated."))
