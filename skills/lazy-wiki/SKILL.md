@@ -13,7 +13,7 @@ Short top page now; deeper pages when user opens their links. Local server shows
 
 Investigate fully first; format rules limit pages, not reading.
 
-`<root>` = `$LAZY_WIKI_ROOT` if set, else `local_docs/lazy-wiki/`; relative to repo root. Topic dir: `<root>/<topic>/` (kebab-case); later sessions resume it. If `<root>` is inside the repo, before first write `git check-ignore -q <root>/` must succeed, else stop and tell user (the server also refuses to start). Never commit there.
+`<root>` = `$LAZY_WIKI_ROOT` if set (relative to repo root), else `~/.lazy-wiki/<cwd-with-dashes>/`: `echo ~/.lazy-wiki/$(pwd -P | sed 's/[^A-Za-z0-9-]/-/g')`, run from repo root. One `<root>` per repo or worktree; the server writes `<root>/metadata.json` (`context-root`). Topic dir: `<root>/<topic>/` (kebab-case); later sessions resume it. If `<root>` is inside the repo, before first write `git check-ignore -q <root>/` must succeed, else stop and tell user (the server also refuses to start). Never commit there.
 
 Write:
 

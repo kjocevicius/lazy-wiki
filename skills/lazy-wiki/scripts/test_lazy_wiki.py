@@ -99,10 +99,26 @@ class LazyWiki(unittest.TestCase):
         repo = Path(tempfile.mkdtemp())
         subprocess.run(["git", "init", "-q", repo], check=True)
         env = {**ENV, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "XDG_CONFIG_HOME": str(repo)}  # no user ignores
-        r = subprocess.run([sys.executable, SCRIPT, "--no-open"], cwd=repo, env=env, capture_output=True, text=True, timeout=10)
+        r = subprocess.run([sys.executable, SCRIPT, "--root", "local_docs/lazy-wiki", "--no-open"], cwd=repo, env=env, capture_output=True, text=True, timeout=10)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("not git-ignored", r.stderr)
         self.assertFalse((repo / "local_docs").exists())
+
+    def test_default_root_per_cwd(self):
+        home, cwd = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp()).resolve()
+        (cwd / "local_docs/lazy-wiki/old").mkdir(parents=True)  # old default root: moved over
+        (cwd / "local_docs/lazy-wiki/old/index.md").write_text("# Old\n")
+        p = subprocess.Popen([sys.executable, SCRIPT, "--no-open"], cwd=cwd, env={**ENV, "HOME": str(home)},
+                             text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(p.communicate)
+        self.addCleanup(p.kill)
+        while not p.stderr.readline().startswith("lazy-wiki: url"):  # url line: root set up
+            pass
+        root = home / ".lazy-wiki" / str(cwd).replace("/", "-").replace(".", "-").replace("_", "-")
+        self.assertEqual(json.loads((root / "metadata.json").read_text()), {"context-root": str(cwd)})
+        self.assertTrue((root / "server.pid").is_file())
+        self.assertEqual((root / "old" / "index.md").read_text(), "# Old\n")
+        self.assertFalse((cwd / "local_docs/lazy-wiki").exists())
 
     def test_notify_stdout(self):
         p = self.start("--notify-stdout")

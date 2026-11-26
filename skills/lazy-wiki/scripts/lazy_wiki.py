@@ -406,11 +406,35 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+def default_root():
+    """One dir per context root (where the agent runs), so agents in other repos or worktrees don't collide."""
+    return Path.home() / ".lazy-wiki" / re.sub(r"[^A-Za-z0-9-]", "-", os.getcwd())
+
+
+def migrate_local_docs():
+    """Move topics from the old default root (local_docs/lazy-wiki in the repo) into ROOT."""
+    old = Path("local_docs/lazy-wiki").resolve()
+    if not old.is_dir():
+        return
+    for d in old.iterdir():
+        if not d.is_dir():
+            continue  # server.pid of an old server: leave it, that server may still run
+        if (ROOT / d.name).exists():
+            log(f"not moved, {ROOT / d.name} exists: {d}")
+            continue
+        shutil.move(d, ROOT / d.name)
+        log(f"moved {d} to {ROOT / d.name}")
+    try:
+        old.rmdir()
+    except OSError:
+        pass  # not empty
+
+
 def main():
     global ROOT, MODE, URL
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--root", type=Path, default=Path(os.environ.get("LAZY_WIKI_ROOT") or "local_docs/lazy-wiki"),
-                    help="default: env LAZY_WIKI_ROOT, else local_docs/lazy-wiki; relative to the repo root (cwd)")
+    ap.add_argument("--root", type=Path, default=Path(os.environ.get("LAZY_WIKI_ROOT") or default_root()),
+                    help="default: env LAZY_WIKI_ROOT, else ~/.lazy-wiki/<cwd-with-dashes>; relative to cwd (the repo root)")
     ap.add_argument("--port", type=int, default=0, help="0 picks a free port")
     ap.add_argument("--topic", help="topic to open in the browser on startup (default: the topic list)")
     ap.add_argument("--no-open", action="store_true", default=bool(os.environ.get("LAZY_WIKI_NO_OPEN")),
@@ -426,6 +450,11 @@ def main():
     except OSError:
         pass  # no git: nothing to commit by mistake
     ROOT.mkdir(parents=True, exist_ok=True)
+    meta = ROOT / "metadata.json"  # lets a later session or app find where to resume
+    if not meta.exists():
+        meta.write_text(json.dumps({"context-root": os.getcwd()}, indent=2) + "\n")
+    if ROOT == default_root().resolve():  # only when not overridden
+        migrate_local_docs()
     MODE = wake_mode(args.notify_stdout)
     srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     URL = f"http://127.0.0.1:{srv.server_port}/"

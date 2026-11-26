@@ -2,13 +2,16 @@
 // Tool `lazy_wiki_start` runs the page server as a child of the session; browser requests
 // (`LAZYWIKI <request>` on its stdout) reach the agent as user messages.
 import { type ChildProcess, spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { basename, resolve } from "node:path";
+import { readFileSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const SCRIPT = fileURLToPath(new URL("../skills/lazy-wiki/scripts/lazy_wiki.py", import.meta.url));
+// Same as default_root() in lazy_wiki.py; getcwd() there is the real path.
+const defaultRoot = (cwd: string) => join(homedir(), ".lazy-wiki", realpathSync(cwd).replace(/[^A-Za-z0-9-]/g, "-"));
 const link = (url: string) => `\x1b]8;;${url}\x07${url}\x1b]8;;\x07`; // omp drops OSC 8 from setStatus, so only the widget links
 
 export default function (pi: ExtensionAPI) {
@@ -104,7 +107,7 @@ export default function (pi: ExtensionAPI) {
 	let watched: string | undefined;
 	pi.on("session_start", (_e, ctx: ExtensionContext) => {
 		if (!ctx.hasUI) return;
-		const pidfile = resolve(ctx.cwd, process.env.LAZY_WIKI_ROOT || "local_docs/lazy-wiki", "server.pid");
+		const pidfile = resolve(ctx.cwd, process.env.LAZY_WIKI_ROOT || defaultRoot(ctx.cwd), "server.pid");
 		const poll = () => {
 			if (child) return watched = undefined; // own child renders itself
 			let url: string | undefined;

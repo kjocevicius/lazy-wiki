@@ -47,4 +47,4 @@ Bump `version` in `.claude-plugin/plugin.json` with every change: installs are c
 
 ## Config
 
-`LAZY_WIKI_ROOT` sets where pages live (default `local_docs/lazy-wiki`, relative to the repo root). Set it where the agent and its plugin monitor both see it, e.g. your shell profile.
+`LAZY_WIKI_ROOT` sets where pages live (default `~/.lazy-wiki/<cwd-with-dashes>`, one per repo or worktree; a relative path is relative to the repo root). The server writes `metadata.json` there with `context-root`: the dir the agent was started in, so a later session or app knows where to resume. Set it where the agent and its plugin monitor both see it, e.g. your shell profile.
