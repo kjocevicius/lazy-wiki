@@ -93,15 +93,24 @@ def is_stub(topic_dir, page):
     return any(page in links(md.read_text(errors="replace")) for md in topic_dir.glob("*.md"))
 
 
+def generating(topic_dir):
+    """Names of pages in the topic that were requested and aren't written yet."""
+    with lock:
+        return {Path(k).stem for k in pending if Path(k).parent == topic_dir}
+
+
 def page_tree(topic_dir, current):
-    """Markdown list of written pages, nested under the page that first links to them."""
-    lines, seen = [], set()
+    """Markdown list of written and generating pages, nested under the page that first links to them."""
+    lines, seen, gen = [], set(), generating(topic_dir)
 
     def walk(name, depth):
         path = topic_dir / f"{name}.md"
-        if name in seen or not path.is_file():
+        if name in seen or not (path.is_file() or name in gen):
             return
         seen.add(name)
+        if not path.is_file():  # "#gen" makes the CSS add a spinner
+            link = f"[{name}]({name}.md#gen)"
+            return lines.append("  " * depth + (f"- **{link}**" if name == current else f"- {link}"))
         text = path.read_text(errors="replace")
         title = text.partition("\n")[0].lstrip("# ").replace("[", "").replace("]", "").strip() or name
         lines.append("  " * depth + (f"- **{title}**" if name == current else f"- [{title}]({name}.md)"))
@@ -191,6 +200,8 @@ button{background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6
 #sel{position:absolute;z-index:9}
 #lint{background:#3b2e00;border:1px solid #9e6a03;border-radius:6px;padding:6px 10px;margin:8px 0}
 nav{font-size:13px;margin-top:24px;border-top:1px solid #30363d}nav ul{padding-left:1.2em}
+nav a[href$="#gen"]::after{content:"";display:inline-block;width:.7em;height:.7em;margin-left:.4em;border:2px solid #9198a1;border-top-color:transparent;border-radius:50%;animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
 @media(min-width:1360px){nav{position:fixed;top:48px;left:16px;width:calc(50vw - 470px);max-width:320px;max-height:calc(100vh - 140px);overflow:auto;margin:0;border:0}}
 </style>"""
 # The token stops other websites from posting a stop request to this localhost port.
@@ -287,6 +298,11 @@ def doc(title, body, refresh=False, markdown=False, mtime=None, copy=None, page=
             f'<pre id="md">{body}</pre>{f'<pre id="nav">{nav}</pre>' if nav else ""}{RENDER if markdown else ""}{LIVE.format(mtime=mtime) if mtime else ""}{extra}')
 
 
+def nav(topic_dir, page):
+    tree = page_tree(topic_dir, page)
+    return html.escape(f"**Pages**\n\n{tree}\n") if "\n" in tree else ""  # only once there is more than one page
+
+
 class Handler(BaseHTTPRequestHandler):
     def reply(self, code, body, headers=(), ctype="text/html; charset=utf-8"):
         data = body.encode()
@@ -362,14 +378,12 @@ class Handler(BaseHTTPRequestHandler):
         if path.is_file():
             with lock:
                 pending.pop(str(path), None)
-            # Any page in the topic changing reloads open pages, so the tree below stays current.
-            mtime = str(max(p.stat().st_mtime_ns for p in topic_dir.glob("*.md")))
+            # Any page in the topic changing, or a new request, reloads open pages, so the tree stays current.
+            mtime = f"{max(p.stat().st_mtime_ns for p in topic_dir.glob('*.md'))}-{len(generating(topic_dir))}"
             if query == "mtime":
                 return self.reply(200, mtime, ctype="text/plain")
             md = path.read_text(errors="replace")
-            tree = page_tree(topic_dir, page)
-            nav = html.escape(f"**Pages**\n\n{tree}\n") if "\n" in tree else ""  # only once there is more than one page
-            return self.reply(200, doc(f"{topic}/{page}", html.escape(md), markdown=True, mtime=mtime, nav=nav,
+            return self.reply(200, doc(f"{topic}/{page}", html.escape(md), markdown=True, mtime=mtime, nav=nav(topic_dir, page),
                                        copy=("Copy path", str(path)), page=(topic, page), warnings=lint(md)))
         if not topic_dir.is_dir() or not is_stub(topic_dir, page):
             return self.reply(404, doc("not found", "Not found. Only pages linked from an existing page are generated."))
@@ -385,8 +399,8 @@ class Handler(BaseHTTPRequestHandler):
                 else f"Requested from the agent {int(time.time() - since)} s ago. "
                      f"Re-sent every {REWAKE_S // 60} min; if nothing comes, Copy request and paste it into the agent chat.")
         self.reply(202, doc(f"generating {page}", html.escape(
-            f"Generating {topic}/{page}.md\n{hint}\nThis page reloads every 3 s. Reload by hand if your browser ignores refresh."),
-            refresh=True, copy=("Copy request", request)))
+            f"Generating `{topic}/{page}.md`\n\n{hint}\n\nThis page reloads every 3 s. Reload by hand if your browser ignores refresh."),
+            refresh=True, markdown=True, nav=nav(topic_dir, page), copy=("Copy request", request)))
 
     def log_message(self, fmt, *args):
         pass

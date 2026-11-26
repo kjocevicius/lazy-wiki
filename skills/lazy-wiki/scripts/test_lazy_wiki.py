@@ -57,7 +57,7 @@ class LazyWiki(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertIn("# A &lt;b&gt;", body)
         before = get(self.url + "t/a.md?mtime")[1]
-        os.utime(self.root / "t" / "a.md", ns=(0, int(before) + 1))  # an agent rewrite changes mtime
+        os.utime(self.root / "t" / "a.md", ns=(0, int(before.split("-")[0]) + 1))  # an agent rewrite changes mtime
         self.assertNotEqual(get(self.url + "t/a.md?mtime")[1], before)  # open pages reload on this
 
     def test_page_tree(self):
@@ -65,6 +65,11 @@ class LazyWiki(unittest.TestCase):
         (self.root / "t" / "a.md").write_text("# A\n[B](b.md) [back](index.md)\n")
         (self.root / "t" / "b.md").write_text("# B\n[top](./index.md)\n")  # cycles must not repeat pages
         self.assertIn("- [T](index.md)\n  - [A](a.md)\n    - **B**\n", get(self.url + "t/b.md")[1])
+        (self.root / "t" / "b.md").write_text("# B\n[C](c.md)\n")
+        before = get(self.url + "t/a.md?mtime")[1]
+        self.assertIn("    - **[c](c.md#gen)**\n", get(self.url + "t/c.md")[1])  # generating page shows the tree
+        self.assertIn("    - [c](c.md#gen)\n", get(self.url + "t/a.md")[1])  # with a spinner on other pages
+        self.assertNotEqual(get(self.url + "t/a.md?mtime")[1], before)  # open pages reload to show it
 
     def test_stop(self):
         p = self.start()
