@@ -12,6 +12,8 @@ Answer a question about an existing system as a short BLUF page with “dig deep
 
 `skillshare install kjocevicius/lazy-wiki/skills/lazy-wiki -g` (SSH access is needed because this repo is private).
 
+`./install.sh` installs or updates the plugin in every agent below that is on PATH. It installs from the remote repo, so push first.
+
 The pi, omp and Claude Code installs below bring the skill along with the extension or plugin. Don't also sync lazy-wiki to the same agent via skillshare: the skill would be duplicated (in Claude the plugin's is `/lazy-wiki:lazy-wiki`, and only that one starts the monitor).
 
 ### pi
