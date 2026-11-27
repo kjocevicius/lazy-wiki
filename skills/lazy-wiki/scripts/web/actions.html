@@ -1,0 +1,32 @@
+<form id="ask"><input name="q" autocomplete="off" placeholder="Ask a follow-up, or describe a change to this page">
+<button name="kind" value="ask">Ask</button><button name="kind" value="change">Change page</button></form>
+<button id="sel" hidden>Create page</button>
+<script>
+async function act(kind, text) {
+  const r = await fetch("/_act", {method: "POST", body: new URLSearchParams({...LW, kind, text})});
+  if (!r.ok) return alert(await r.text());
+  const j = await r.json();
+  if (j.manual) prompt("No agent connection. Copy this into the agent chat:", j.msg);
+  if (j.go) location.href = j.go;
+  else document.querySelector("#ask input").placeholder = "Requested: " + text;
+}
+const ask = document.getElementById("ask"), sel = document.getElementById("sel");
+ask.addEventListener("submit", e => {
+  e.preventDefault();
+  const q = ask.q.value.trim();
+  if (q) { act(e.submitter?.value || "ask", q); ask.q.value = ""; }
+});
+document.addEventListener("mouseup", e => {
+  if (e.target === sel) return;
+  const s = getSelection(), text = s.toString().trim();
+  const article = document.querySelector("article");
+  if (!text || text.length > 200 || !article?.contains(s.anchorNode)) return void (sel.hidden = true);
+  const r = s.getRangeAt(0).getBoundingClientRect();
+  Object.assign(sel.style, {left: `${r.left + scrollX}px`, top: `${r.bottom + scrollY + 4}px`});
+  sel.dataset.text = text;
+  sel.hidden = false;
+});
+sel.addEventListener("mousedown", e => e.preventDefault());  // keep the selection while clicking
+sel.addEventListener("click", () => { sel.hidden = true; act("explain", sel.dataset.text); });
+document.querySelectorAll(".fix").forEach(b => b.onclick = () => act("change", "fix page format: " + b.dataset.text));
+</script>

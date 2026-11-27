@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import codex_status
+import agent
 import lazy_wiki
 
 SCRIPT = Path(__file__).with_name("lazy_wiki.py")
@@ -260,10 +261,10 @@ class CodexStatus(unittest.TestCase):
                 self.assertIsNone(codex_status.server_status(cwd))
 
     def test_codex_requires_cli_and_thread(self):
-        with patch.dict(os.environ, {"CODEX_THREAD_ID": "thread"}, clear=True), patch.object(lazy_wiki.shutil, "which", return_value=None):
-            self.assertEqual(lazy_wiki.wake_mode(False), "none")
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": "thread"}, clear=True), patch.object(agent.shutil, "which", return_value=None):
+            self.assertEqual(agent.wake_mode(False), "none")
         with patch.dict(os.environ, {"HC_TERMINAL_ID": "pane"}, clear=True):
-            self.assertEqual(lazy_wiki.wake_mode(False), "hc")
+            self.assertEqual(agent.wake_mode(False), "hc")
 
 
 if __name__ == "__main__":
