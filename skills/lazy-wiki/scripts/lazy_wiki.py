@@ -37,6 +37,8 @@ def wake_mode(notify_stdout):
     # Only an explicit flag picks stdout: env vars can't tell whether anyone reads it.
     if notify_stdout:
         return "stdout"
+    if os.environ.get("CODEX_THREAD_ID") and shutil.which("codex"):
+        return "codex"
     if os.environ.get("HC_TERMINAL_ID"):
         return "hc"
     return "none"
@@ -44,8 +46,22 @@ def wake_mode(notify_stdout):
 
 def notify(msg):
     """Send the agent a request: 'generate <path> ...' or 'change <path>: ...'."""
+    global MODE
     if MODE == "stdout":
         print(f"LAZYWIKI {msg}", flush=True)
+    elif MODE == "codex":
+        try:
+            result = subprocess.run(
+                ["codex", "queue", "--thread", os.environ["CODEX_THREAD_ID"],
+                 "--message", f"[lazy-wiki] {msg}", "--resume"],
+                capture_output=True, text=True, timeout=10)
+            if result.returncode:
+                raise RuntimeError(result.stderr.strip() or f"exit {result.returncode}")
+            if result.stderr.strip():
+                log(f"codex queue: {result.stderr.strip()}")
+        except (OSError, subprocess.TimeoutExpired, RuntimeError) as e:
+            log(f"codex queue failed; copy the request from the browser: {e}")
+            MODE = "none"
     elif MODE == "hc":
         # Popen: hc send can wait up to 60 s for the user's unfinished draft.
         subprocess.Popen(["hc", "send", os.environ["HC_TERMINAL_ID"], f"[lazy-wiki] {msg}"],

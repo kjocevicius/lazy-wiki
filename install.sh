@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install or update lazy-wiki in every supported agent found on PATH: pi, omp, Claude Code.
+# Install or update lazy-wiki in every supported agent found on PATH: pi, omp, Claude Code, Codex.
 # Installs from the remote repo, so push first: local changes aren't picked up.
 set -uo pipefail
 
@@ -24,6 +24,12 @@ if command -v claude >/dev/null; then
   # Claude caches installs per version: without a version bump in plugin.json, update is a no-op.
   if claude plugin list 2>/dev/null | grep -q "lazy-wiki@lazy-wiki"; then run claude plugin update lazy-wiki@lazy-wiki
   else run claude plugin install lazy-wiki@lazy-wiki; fi
+fi
+
+if command -v codex >/dev/null; then
+  if codex plugin marketplace list 2>/dev/null | grep -q lazy-wiki; then run codex plugin marketplace upgrade lazy-wiki
+  else run codex plugin marketplace add "$REPO"; fi
+  run codex plugin add lazy-wiki@lazy-wiki
 fi
 
 if ((${#failed[@]})); then

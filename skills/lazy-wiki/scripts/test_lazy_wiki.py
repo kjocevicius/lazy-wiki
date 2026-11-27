@@ -12,9 +12,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from unittest.mock import patch
+
+import codex_status
+import lazy_wiki
 
 SCRIPT = Path(__file__).with_name("lazy_wiki.py")
-ENV = {k: v for k, v in os.environ.items() if k not in ("OMPCODE", "HC_TERMINAL_ID")}
+ENV = {k: v for k, v in os.environ.items() if k not in ("OMPCODE", "HC_TERMINAL_ID", "CODEX_THREAD_ID")}
 
 
 def get(url):
@@ -26,16 +30,25 @@ def get(url):
             return e.code, e.read().decode()
 
 
+def server_url(process):
+    output = []
+    for line in process.stderr:
+        if line.startswith("lazy-wiki: url "):
+            return line.split()[2]
+        output.append(line)
+    raise RuntimeError("Server failed to start:\n" + "".join(output))
+
+
 class LazyWiki(unittest.TestCase):
-    def start(self, *args):
+    def start(self, *args, env=ENV):
         self.root = Path(tempfile.mkdtemp())
         (self.root / "t").mkdir()
         (self.root / "t" / "index.md").write_text("# T\n[deeper](a.md) [ext](https://x.dev)\n")
-        p = subprocess.Popen([sys.executable, SCRIPT, "--root", self.root, "--no-open", *args], env=ENV, text=True,
+        p = subprocess.Popen([sys.executable, SCRIPT, "--root", self.root, "--no-open", *args], env=env, text=True,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(p.communicate)  # runs after kill: reaps and closes pipes
         self.addCleanup(p.kill)
-        self.url = p.stderr.readline().split()[2]
+        self.url = server_url(p)
         return p
 
     def test_pages_and_stubs(self):
@@ -112,8 +125,7 @@ class LazyWiki(unittest.TestCase):
                              text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(p.communicate)
         self.addCleanup(p.kill)
-        while not p.stderr.readline().startswith("lazy-wiki: url"):  # url line: root set up
-            pass
+        server_url(p)  # root set up; report startup failures instead of looping at EOF
         root = home / ".lazy-wiki" / str(cwd).replace("/", "-").replace(".", "-").replace("_", "-")
         self.assertEqual(json.loads((root / "metadata.json").read_text()), {"context-root": str(cwd)})
         self.assertTrue((root / "server.pid").is_file())
@@ -127,6 +139,50 @@ class LazyWiki(unittest.TestCase):
         p.terminate()
         self.assertEqual(p.communicate(timeout=5)[0], f"LAZYWIKI generate {(self.root / 't' / 'a.md').resolve()}\n")
         self.assertFalse((self.root / "server.pid").exists())  # cleaned up on kill too
+
+    def codex_env(self, exit_code=0):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        folder = Path(directory.name)
+        executable = folder / "codex"
+        executable.write_text(
+            f"#!{sys.executable}\nimport json, sys\nfrom pathlib import Path\n"
+            f"with Path({str(folder / 'calls')!r}).open('a') as f: f.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            f"sys.exit({exit_code})\n")
+        executable.chmod(0o755)
+        return {**ENV, "PATH": f"{folder}{os.pathsep}{ENV.get('PATH', '')}", "CODEX_THREAD_ID": "origin-thread"}, folder / "calls"
+
+    def test_notify_codex(self):
+        env, calls = self.codex_env()
+        self.start(env=env)
+        get(self.url + "t/a.md")
+        get(self.url + "t/a.md")  # one queue entry despite browser reloads
+        body = get(self.url + "t/")[1]
+        token = re.search(r'"token": "([^\"]+)"', body)[1]
+        instruction = "keep 'quotes' and $(literal) text"
+        with urllib.request.urlopen(urllib.request.Request(self.url + "_act", data=urllib.parse.urlencode(
+                {"token": token, "topic": "t", "page": "index", "kind": "change", "text": instruction}).encode())) as response:
+            self.assertNotIn("manual", json.load(response))
+        commands = [json.loads(line) for line in calls.read_text().splitlines()]
+        self.assertEqual(commands, [
+            ["queue", "--thread", "origin-thread", "--message", f"[lazy-wiki] generate {self.root.resolve()}/t/a.md", "--resume"],
+            ["queue", "--thread", "origin-thread", "--message", f"[lazy-wiki] change {self.root.resolve()}/t/index.md: {instruction}", "--resume"],
+        ])
+
+    def test_codex_failure_offers_manual_request(self):
+        env, calls = self.codex_env(exit_code=1)
+        self.start(env=env)
+        body = get(self.url + "t/a.md")[1]
+        self.assertIn("No agent connection", body)
+        self.assertIn(f"[lazy-wiki] generate {self.root.resolve()}/t/a.md", body)
+        self.assertEqual(len(calls.read_text().splitlines()), 1)
+
+    def test_stdout_takes_precedence_over_codex(self):
+        env, calls = self.codex_env()
+        p = self.start("--notify-stdout", env=env)
+        get(self.url + "t/a.md")
+        self.assertTrue(p.stdout.readline().startswith("LAZYWIKI generate "))
+        self.assertFalse(calls.exists())
 
     def test_ask_explain_and_lint(self):
         self.start()
@@ -149,6 +205,65 @@ class LazyWiki(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as e:
             act("ask", "x", tok="guess")
         e.exception.close()
+
+
+class CodexStatus(unittest.TestCase):
+    def test_workspace_and_lifecycle_over_mcp(self):
+        with tempfile.TemporaryDirectory() as folder:
+            workspace = Path(folder) / "repo"
+            root = workspace / "wiki"
+            root.mkdir(parents=True)
+            (root / "server.pid").write_text(f"{os.getpid()}\nhttp://127.0.0.1:12345/\n")
+            process = subprocess.Popen([sys.executable, SCRIPT.with_name("codex_status.py")],
+                                       env={**ENV, "LAZY_WIKI_ROOT": "wiki"}, text=True,
+                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.addCleanup(process.communicate)
+            self.addCleanup(process.kill)
+
+            def rpc(method, params=None):
+                process.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}}) + "\n")
+                process.stdin.flush()
+                return json.loads(process.stdout.readline())["result"]
+
+            self.assertIn("resources", rpc("initialize")["capabilities"])
+            tool = rpc("tools/list")["tools"][0]
+            uri = tool["_meta"]["openai/ui"]["entrypoints"][0]["resourceUri"]
+
+            def footer(cwd):
+                return json.loads(rpc("resources/read", {"uri": uri, "_meta": {
+                    "com.openai/codex-statusline-state": {"thread": {"workspace": {"cwd": str(cwd)},
+                        "model": {"display_name": "Test model"}, "usage": {"context": {"used_percentage": 25}}}}
+                }})["contents"][0]["text"])
+
+            rendered = json.dumps(footer(workspace))
+            self.assertIn("http://127.0.0.1:12345/", rendered)
+            self.assertIn('"type": "link"', rendered)
+            self.assertIn("Test model", rendered)
+            self.assertIn("context 25%", rendered)
+            self.assertNotIn("12345", json.dumps(footer(Path(folder) / "other-repo")))
+            (root / "server.pid").unlink()
+            self.assertNotIn("12345", json.dumps(footer(workspace)))
+            self.assertNotIn("error", rpc("ping"))  # provider remains alive after server stops
+
+    def test_default_root_and_stale_pid(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"HOME": folder}, clear=True):
+            cwd = Path(folder).resolve()
+            root = Path(folder) / ".lazy-wiki" / re.sub(r"[^A-Za-z0-9-]", "-", str(cwd))
+            root.mkdir(parents=True)
+            pidfile = root / "server.pid"
+            pidfile.write_text(f"{os.getpid()}\nhttp://127.0.0.1:12345/\n")
+            self.assertEqual(codex_status.server_status(cwd), "http://127.0.0.1:12345/")
+            with patch.object(codex_status.os, "kill", side_effect=ProcessLookupError):
+                self.assertIsNone(codex_status.server_status(cwd))
+            for content in ("broken", "0\nhttp://127.0.0.1:12345/", f"{os.getpid()}\nhttps://example.com/"):
+                pidfile.write_text(content)
+                self.assertIsNone(codex_status.server_status(cwd))
+
+    def test_codex_requires_cli_and_thread(self):
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": "thread"}, clear=True), patch.object(lazy_wiki.shutil, "which", return_value=None):
+            self.assertEqual(lazy_wiki.wake_mode(False), "none")
+        with patch.dict(os.environ, {"HC_TERMINAL_ID": "pane"}, clear=True):
+            self.assertEqual(lazy_wiki.wake_mode(False), "hc")
 
 
 if __name__ == "__main__":

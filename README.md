@@ -7,6 +7,7 @@ Answer a question about an existing system as a short BLUF page with “dig deep
 - `skills/lazy-wiki/` — skill instructions, references, and scripts
 - `extensions/lazy-wiki.ts` + `package.json` — pi/omp extension (tool `lazy_wiki_start`, `/lazy-wiki`)
 - `.claude-plugin/`, `monitors/` — Claude Code plugin
+- `.codex-plugin/` — Codex plugin; shares the Claude marketplace catalog
 
 ## Install
 
@@ -14,7 +15,9 @@ Answer a question about an existing system as a short BLUF page with “dig deep
 
 `./install.sh` installs or updates the plugin in every agent below that is on PATH. It installs from the remote repo, so push first.
 
-The pi, omp and Claude Code installs below bring the skill along with the extension or plugin. Don't also sync lazy-wiki to the same agent via skillshare: the skill would be duplicated (in Claude the plugin's is `/lazy-wiki:lazy-wiki`, and only that one starts the monitor).
+The pi, omp, Claude Code, and Codex installs below include the skill.
+If you install a plugin, do not also sync lazy-wiki to that agent via skillshare.
+In Claude, the plugin skill is `/lazy-wiki:lazy-wiki`. Only that skill starts the monitor.
 
 ### pi
 
@@ -38,6 +41,39 @@ claude plugin install lazy-wiki@lazy-wiki
 Dev: `claude --plugin-dir ~/code/lazy-wiki`
 
 Bump `version` in `.claude-plugin/plugin.json` with every change: installs are cached per version (cache path `plugins/cache/lazy-wiki/lazy-wiki/<version>/`).
+
+### Codex
+
+```bash
+codex plugin marketplace add git@github.com:kjocevicius/lazy-wiki
+codex plugin add lazy-wiki@lazy-wiki
+```
+
+For local development, replace the Git URL with the local repository path in `marketplace add`.
+After installation, invoke `$lazy-wiki:lazy-wiki` in a new session.
+
+Codex runs the page server in a persistent foreground execution session and checks its URL before sharing it.
+The skill requires this startup check. Detached shell processes can stop when their launch command finishes.
+
+Use a CLI with `codex queue --resume` support (checked with 0.172.0).
+The server uses the inherited `CODEX_THREAD_ID` to deliver browser requests to the originating session.
+If delivery fails, copy the request from the browser into chat.
+
+Update with `codex plugin marketplace upgrade lazy-wiki`, then `codex plugin add lazy-wiki@lazy-wiki`.
+When changing shared files, bump both plugin manifests to the same version.
+
+#### Server status and URL
+
+The plugin includes an optional status-line provider for Codex CLI:
+
+1. In `/experimental`, enable **Custom status line**.
+2. Restart the CLI and start a new conversation to connect the plugin's provider.
+3. In `/statusline`, select **Choose a status line provider**, then **lazy-wiki server**.
+
+The footer shows the model, context usage, and `wiki ● <URL>` while a server runs in the displayed workspace.
+The URL is clickable. The wiki indicator disappears when the server stops.
+This provider replaces the standard footer. Select the built-in provider in `/statusline` to restore it.
+The custom footer is an experimental Codex CLI feature; the desktop app does not use it.
 
 ## Test
 
