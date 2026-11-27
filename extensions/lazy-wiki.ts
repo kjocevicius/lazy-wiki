@@ -12,7 +12,8 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 const SCRIPT = fileURLToPath(new URL("../skills/lazy-wiki/scripts/lazy_wiki.py", import.meta.url));
 // Same as default_root() in lazy_wiki.py; getcwd() there is the real path.
 const defaultRoot = (cwd: string) => join(homedir(), ".lazy-wiki", realpathSync(cwd).replace(/[^A-Za-z0-9-]/g, "-"));
-const link = (url: string) => `\x1b]8;;${url}\x07${url}\x1b]8;;\x07`; // omp drops OSC 8 from setStatus, so only the widget links
+const link = (url: string) => `\x1b]8;;${url}\x07${url}\x1b]8;;\x07`; // omp drops OSC 8 from setStatus, so status lives in the widget
+const widget = (url: string, last = "") => [`wiki ● ${link(url)}${last}`];
 
 export default function (pi: ExtensionAPI) {
 	let child: ChildProcess | undefined;
@@ -45,8 +46,7 @@ export default function (pi: ExtensionAPI) {
 		let lastErr = "";
 		const show = (last = "") => {
 			if (!ctx.hasUI) return;
-			ctx.ui.setStatus("lazy-wiki", "wiki ●");
-			ctx.ui.setWidget("lazy-wiki", [`lazy-wiki · ${link(url)}${last}`]);
+			ctx.ui.setWidget("lazy-wiki", widget(url, last));
 		};
 		createInterface({ input: proc.stderr! }).on("line", (line) => {
 			const m = /^lazy-wiki: url (\S+)/.exec(line);
@@ -65,10 +65,7 @@ export default function (pi: ExtensionAPI) {
 			reject(new Error(why));
 			if (child !== proc) return; // stop() already ran
 			child = ready = undefined;
-			if (ctx.hasUI) {
-				ctx.ui.setStatus("lazy-wiki", undefined);
-				ctx.ui.setWidget("lazy-wiki", undefined);
-			}
+			if (ctx.hasUI) ctx.ui.setWidget("lazy-wiki", undefined);
 		};
 		proc.on("error", (e) => gone(String(e)));
 		proc.on("exit", (code) => gone(`lazy_wiki.py exited (${code}): ${lastErr}`));
@@ -118,8 +115,7 @@ export default function (pi: ExtensionAPI) {
 			} catch {}
 			if (url === watched) return;
 			watched = url;
-			ctx.ui.setStatus("lazy-wiki", url && "wiki ●");
-			ctx.ui.setWidget("lazy-wiki", url && [`lazy-wiki · ${link(url)}`]);
+			ctx.ui.setWidget("lazy-wiki", url && widget(url));
 		};
 		clearInterval(timer);
 		const host: { setInterval?: typeof setInterval } = ctx; // omp-only; its timers die with the session
