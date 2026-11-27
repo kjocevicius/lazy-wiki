@@ -54,7 +54,7 @@ def render(state):
 def respond(method, params):
     if method == "initialize":
         return {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}, "resources": {}},
-                "serverInfo": {"name": "lazy-wiki-status", "version": "0.6.1"}}
+                "serverInfo": {"name": "lazy-wiki-status", "version": "0.7.0"}}
     if method == "ping":
         return {}
     if method == "tools/list":
