@@ -1,6 +1,6 @@
 {
   "name": "lazy-wiki",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "private": true,
   "description": "Answer questions about a system as short BLUF pages; linked pages are written when opened in a browser.",
   "pi": {
