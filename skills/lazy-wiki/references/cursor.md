@@ -1,0 +1,15 @@
+# lazy-wiki in Cursor
+
+The plugin bundles this skill. It does not start a monitor or inject follow-ups.
+Invoke `/lazy-wiki`. Start the server with the Other hosts command in SKILL.md.
+Browser requests: wake mode `none` — copy `[lazy-wiki] <request>` from the browser into chat.
+
+Install:
+
+```bash
+agent plugin marketplace add git@github.com:kjocevicius/lazy-wiki
+```
+
+Then `/plugin` and install `lazy-wiki`.
+
+Dev: `agent --plugin-dir ~/code/lazy-wiki`

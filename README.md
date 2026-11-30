@@ -8,6 +8,7 @@ Answer a question about an existing system as a short BLUF page with “dig deep
 - `extensions/lazy-wiki.ts` + `package.json` — pi/omp extension (tool `lazy_wiki_start`, `/lazy-wiki`)
 - `.claude-plugin/`, `monitors/` — Claude Code plugin
 - `.codex-plugin/` — Codex plugin; shares the Claude marketplace catalog
+- `.cursor-plugin/` — Cursor plugin (CLI: `agent`)
 
 ## Install
 
@@ -15,7 +16,7 @@ Answer a question about an existing system as a short BLUF page with “dig deep
 
 `./install.sh` installs or updates the plugin in every agent below that is on PATH. It installs from the remote repo, so push first.
 
-The pi, omp, Claude Code, and Codex installs below include the skill.
+The pi, omp, Claude Code, Codex, and Cursor installs below include the skill.
 If you install a plugin, do not also sync lazy-wiki to that agent via skillshare.
 In Claude, the plugin skill is `/lazy-wiki:lazy-wiki`. Only that skill starts the monitor.
 
@@ -60,7 +61,7 @@ The server uses the inherited `CODEX_THREAD_ID` to deliver browser requests to t
 If delivery fails, copy the request from the browser into chat.
 
 Update with `codex plugin marketplace upgrade lazy-wiki`, then `codex plugin add lazy-wiki@lazy-wiki`.
-When changing shared files, bump both plugin manifests to the same version.
+When changing shared files, bump the Claude, Codex, and Cursor plugin manifests to the same version.
 
 #### Server status and URL
 
@@ -74,6 +75,20 @@ The footer shows the model, context usage, and `wiki ● <URL>` while a server r
 The URL is clickable. The wiki indicator disappears when the server stops.
 This provider replaces the standard footer. Select the built-in provider in `/statusline` to restore it.
 The custom footer is an experimental Codex CLI feature; the desktop app does not use it.
+
+### Cursor
+
+```bash
+agent plugin marketplace add git@github.com:kjocevicius/lazy-wiki
+```
+
+Then `/plugin` in an `agent` session and install `lazy-wiki`. The CLI has no `plugin install`.
+
+Dev: `agent --plugin-dir ~/code/lazy-wiki`
+
+Invoke `/lazy-wiki`. No monitor; start the server as in SKILL.md (Other hosts). Browser requests are copy-paste (`[lazy-wiki] <request>`).
+
+Keep `"hooks": {}` in `.cursor-plugin/plugin.json` so Cursor does not load Claude's hooks. Do not add a root `plugin.json` (Codex would take that over `.codex-plugin/`).
 
 ## Test
 
