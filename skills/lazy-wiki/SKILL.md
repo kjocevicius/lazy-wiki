@@ -26,11 +26,13 @@ Write:
 
 Short = whole point; user drills down via links. Detail the answer doesn't need → deeper page or nowhere.
 
+Tokens: page text goes only into the file, written once in one write call. Never draft, echo, summarize, or narrate it in chat. Don't re-read a page you just wrote. `change` → edit only the affected lines, not a full rewrite.
+
 Write order:
 
-1. **Answer first, as chat reply.** Write `## Answer` before anything else: ≤5 lines, plain words, no file names, config keys, `(confirmed)` tags. Shape to question: "what should change" → the changes; "how does X work" → flow in 1–2 sentences; "why" → the reason.
+1. **Answer first.** Write `## Answer` before anything else: ≤5 lines, plain words, no file names, config keys, `(confirmed)` tags. Shape to question: "what should change" → the changes; "how does X work" → flow in 1–2 sentences; "why" → the reason.
 2. **Evidence under it.** Everything below supports the answer; no new conclusions.
-3. **Cut.** Delete what doesn't change reader's answer; interesting extras → `Dig deeper` stub.
+3. **Cut before writing.** Drop what doesn't change reader's answer; interesting extras → `Dig deeper` stub.
 
 Layout:
 
@@ -67,7 +69,7 @@ Output `lazy-wiki: url <URL> root <dir> wake <mode> pid <pid>`. Wake mode = how 
 - `hc` (herdr, `$HC_TERMINAL_ID` set): messages `[lazy-wiki] <request>`; `hc send` waits up to ~1 min while user types.
 - `none`: browser shows request with copy button; user pastes `[lazy-wiki] <request>` into chat. Tell user.
 
-Then, while user reads, pre-write only up to 3 `Dig deeper` pages: those most likely opened or most needed to trust the answer. Rest stay stubs, generated on demand.
+Then, while user reads, pre-write at most 1 `Dig deeper` page: the one most likely opened or most needed to trust the answer. Rest stay stubs, generated on demand.
 Chat: URL and topic only; never repeat page content.
 
 Stop: **Stop server** button, or `kill <pid>` (pid and URL in `<root>/server.pid`). Never `pkill -f lazy_wiki.py`: other sessions run own servers.
