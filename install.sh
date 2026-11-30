@@ -27,8 +27,13 @@ if command -v claude >/dev/null; then
 fi
 
 if command -v codex >/dev/null; then
-  if codex plugin marketplace list 2>/dev/null | grep -q lazy-wiki; then run codex plugin marketplace upgrade lazy-wiki
-  else run codex plugin marketplace add "$REPO"; fi
+  market=$(codex plugin marketplace list 2>/dev/null | awk '$1 == "lazy-wiki" {print $2}')
+  # Git marketplaces live under ~/.codex; any other root is a local dev checkout, which can't upgrade.
+  if [[ $market == "$HOME/.codex/"* ]]; then run codex plugin marketplace upgrade lazy-wiki
+  else
+    [[ -n $market ]] && run codex plugin marketplace remove lazy-wiki
+    run codex plugin marketplace add "$REPO"
+  fi
   run codex plugin add lazy-wiki@lazy-wiki
 fi
 
