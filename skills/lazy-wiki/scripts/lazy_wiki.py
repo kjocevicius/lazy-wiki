@@ -141,7 +141,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         raw, _, query = self.path.partition("?")
         if raw == "/_marked.js":
-            return self.reply(200, MARKED, ctype="text/javascript; charset=utf-8")
+            return self.reply(200, MARKED, [("Cache-Control", "max-age=86400")], ctype="text/javascript; charset=utf-8")
         parts = [p for p in raw.split("/") if p]
         if not parts:
             return self.get_topics(query)
