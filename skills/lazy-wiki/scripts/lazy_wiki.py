@@ -35,6 +35,8 @@ failures: dict[str, str] = {}
 permissions = {}
 writer = None
 stream_stdin = False
+agent_name = ""
+AGENT_NAMES = {"pi": "Pi", "omp": "Omp", "claude": "Claude Code", "codex": "Codex", "cursor": "Cursor"}
 lock = threading.Lock()
 
 WEB = Path(__file__).with_name("web")
@@ -115,6 +117,19 @@ def generating(topic_dir):
         return {Path(k).stem for k in pending if Path(k).parent == topic_dir}
 
 
+def connection_label():
+    if writer:
+        connection = "ACP · Completed pages" if writer.completion_only else "ACP · Draft streaming"
+    else:
+        connection = {
+            "stdout": "Live session · Draft preview" if stream_stdin else "Live session · Follow-ups",
+            "codex": "Live session · Codex queue",
+            "hc": "Live session · Herdr",
+            "none": "Manual copy/paste",
+        }[agent.MODE]
+    return f"{agent_name or 'Agent'} · {connection}"
+
+
 def doc(title, body, refresh=False, markdown=False, mtime=None, copy=None, page=None, warnings=(), nav=""):
     """page: (topic, name) of a written page; adds the ask box, selection button and limit banner."""
     meta = '<meta http-equiv="refresh" content="3">' if refresh else ""
@@ -128,7 +143,7 @@ def doc(title, body, refresh=False, markdown=False, mtime=None, copy=None, page=
         w = html.escape("; ".join(warnings))
         banner = f'<div id="lint">Page format: {w} <button class="fix" data-text="{w}">Fix</button></div>'
     return (f'<!doctype html><meta charset="utf-8">{meta}<title>{html.escape(title)}</title>{STYLE}'
-            f'<div id="bar">{copy}{STOP}</div>{banner}'
+            f'<div id="bar"><span id="connection">{html.escape(connection_label())}</span>{copy}{STOP}</div>{banner}'
             f'<pre id="md">{body}</pre>{f'<pre id="nav">{nav}</pre>' if nav else ""}{RENDER if markdown else ""}{LIVE.replace('__MTIME__', mtime) if mtime else ""}{extra}')
 
 
@@ -292,7 +307,7 @@ class Handler(BaseHTTPRequestHandler):
     def get_topics(self, query):
         topics = sorted((d for d in ROOT.iterdir() if d.is_dir()), key=lambda d: -d.stat().st_mtime)
         # A new topic dir bumps ROOT; its first page bumps the topic dir.
-        mtime = str(max([ROOT.stat().st_mtime_ns] + [d.stat().st_mtime_ns for d in topics]))
+        mtime = f"{max([ROOT.stat().st_mtime_ns] + [d.stat().st_mtime_ns for d in topics])}-{agent.MODE}"
         if query == "mtime":
             return self.reply(200, mtime, ctype="text/plain")
         self.reply(200, doc("lazy-wiki", html.escape("# lazy-wiki\n" + ("\n".join(
@@ -305,7 +320,7 @@ class Handler(BaseHTTPRequestHandler):
             drafts.pop(str(path), None)
             failures.pop(str(path), None)
         # Any page in the topic changing, or a new request, reloads open pages, so the tree stays current.
-        mtime = f"{max(p.stat().st_mtime_ns for p in topic_dir.glob('*.md'))}-{len(generating(topic_dir))}"
+        mtime = f"{max(p.stat().st_mtime_ns for p in topic_dir.glob('*.md'))}-{len(generating(topic_dir))}-{agent.MODE}"
         if query == "mtime":
             return self.reply(200, mtime, ctype="text/plain")
         md = path.read_text(errors="replace")
@@ -397,6 +412,7 @@ def parse_args():
     ap.add_argument("--notify-stdout", action="store_true",
                     help="print requests to stdout; only when the harness watches it (omp service notify)")
     ap.add_argument("--stream-stdin", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--agent", choices=AGENT_NAMES, help="identify the host for existing-session or manual requests")
     acp = ap.add_mutually_exclusive_group()
     acp.add_argument("--acp", choices=COMMANDS, help="start an ACP agent for missing wiki pages")
     acp.add_argument("--acp-command", help="override the ACP launch command, with arguments")
@@ -409,7 +425,7 @@ def parse_args():
 
 
 def main():
-    global ROOT, URL, writer, stream_stdin
+    global ROOT, URL, writer, stream_stdin, agent_name
     args = parse_args()
     ROOT = args.root.expanduser().resolve()
     check_not_tracked(ROOT)
@@ -421,6 +437,10 @@ def main():
         migrate_local_docs()
     agent.MODE = wake_mode(args.notify_stdout)
     stream_stdin = args.stream_stdin and args.notify_stdout
+    host = args.agent or ("codex" if os.environ.get("CODEX_THREAD_ID") else
+                          "omp" if os.environ.get("OMPCODE") else
+                          "cursor" if os.environ.get("CURSOR_AGENT") else "")
+    agent_name = AGENT_NAMES.get(host, "")
     if args.acp or args.acp_command:
         if args.notify_stdout:
             sys.exit("lazy-wiki: choose either ACP or the existing agent connection")
@@ -432,6 +452,7 @@ def main():
             if not workspace.is_dir():
                 raise ValueError("the wiki workspace is not a directory")
             writer = Writer(command, workspace, args.acp_completion_only)
+            agent_name = AGENT_NAMES[args.acp] if args.acp else Path(command[0]).name
         except ImportError:
             sys.exit("lazy-wiki: install the optional ACP SDK with python3 -m pip install 'agent-client-protocol>=1,<2'")
         except (OSError, KeyError, TypeError, ValueError) as error:

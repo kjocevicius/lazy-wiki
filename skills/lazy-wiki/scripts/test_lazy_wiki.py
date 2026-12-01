@@ -23,7 +23,7 @@ import lazy_wiki
 from acp_writer import publish
 
 SCRIPT = Path(__file__).with_name("lazy_wiki.py")
-ENV = {k: v for k, v in os.environ.items() if k not in ("OMPCODE", "HC_TERMINAL_ID", "CODEX_THREAD_ID")}
+ENV = {k: v for k, v in os.environ.items() if k not in ("OMPCODE", "HC_TERMINAL_ID", "CODEX_THREAD_ID", "CURSOR_AGENT")}
 
 
 def get(url):
@@ -60,6 +60,7 @@ class LazyWiki(unittest.TestCase):
         self.start()
         code, body = get(self.url + "t/")
         self.assertEqual(code, 200)
+        self.assertIn("Agent · Manual copy/paste", body)
         self.assertEqual(get(self.url + "_marked.js")[0], 200)  # pages render with it
         code, body = get(self.url + "t/a.md")
         self.assertEqual(code, 202)
@@ -157,8 +158,10 @@ class LazyWiki(unittest.TestCase):
         self.fail(f"Draft did not reach the expected state: {snapshot}")
 
     def test_live_session_can_preview_and_publish_its_own_file(self):
-        p = self.start("--notify-stdout", "--stream-stdin")
-        self.assertIn("draft-preview", get(self.url + "t/a.md")[1])
+        p = self.start("--notify-stdout", "--stream-stdin", "--agent", "omp")
+        body = get(self.url + "t/a.md")[1]
+        self.assertIn("draft-preview", body)
+        self.assertIn("Omp · Live session · Draft preview", body)
         target = self.root.resolve() / "t" / "a.md"
         self.assertEqual(p.stdout.readline().strip(), f"LAZYWIKI generate {target}")
         p.stdin.write(json.dumps({"path": str(target), "draft": "# A draft"}) + "\n")
@@ -233,7 +236,9 @@ for line in sys.stdin:
         folder = self.start_acp()
         target = self.root / "t" / "a.md"
         for _ in range(2):
-            self.assertEqual(get(self.url + "t/a.md")[0], 202)
+            code, body = get(self.url + "t/a.md")
+            self.assertEqual(code, 202)
+            self.assertIn(f"{Path(sys.executable).name} · ACP · Draft streaming", body)
         self.wait_for_draft(lambda snapshot: snapshot["draft"] == "# A")
         self.assertFalse(target.exists())
         (folder / "finish").write_text("end_turn")
@@ -246,6 +251,7 @@ for line in sys.stdin:
         folder = self.start_acp("--acp-completion-only")
         code, body = get(self.url + "t/a.md")
         self.assertEqual(code, 202)
+        self.assertIn("ACP · Completed pages", body)
         token = re.search(r'name="token" value="([^"]+)"', body)[1]
         self.assertEqual(self.wait_for_draft(lambda _: True)["draft"], "")
         (folder / "finish").write_text("cancelled")
@@ -313,6 +319,7 @@ for line in sys.stdin:
         get(self.url + "t/a.md")
         get(self.url + "t/a.md")  # one queue entry despite browser reloads
         body = get(self.url + "t/")[1]
+        self.assertIn("Codex · Live session · Codex queue", body)
         token = re.search(r'"token": "([^\"]+)"', body)[1]
         instruction = "keep 'quotes' and $(literal) text"
         with urllib.request.urlopen(urllib.request.Request(self.url + "_act", data=urllib.parse.urlencode(
@@ -329,6 +336,7 @@ for line in sys.stdin:
         self.start(env=env)
         body = get(self.url + "t/a.md")[1]
         self.assertIn("No agent connection", body)
+        self.assertIn("Codex · Manual copy/paste", body)
         self.assertIn(f"[lazy-wiki] generate {self.root.resolve()}/t/a.md", body)
         self.assertEqual(len(calls.read_text().splitlines()), 1)
 

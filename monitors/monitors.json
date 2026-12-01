@@ -1,7 +1,7 @@
 [
   {
     "name": "lazy-wiki",
-    "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/lazy-wiki/scripts/lazy_wiki.py\" --notify-stdout",
+    "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/lazy-wiki/scripts/lazy_wiki.py\" --notify-stdout --agent claude",
     "description": "Relay lazy-wiki browser requests to the session",
     "when": "on-skill-invoke:lazy-wiki:lazy-wiki"
   }

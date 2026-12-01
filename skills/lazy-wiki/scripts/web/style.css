@@ -10,7 +10,8 @@ table{border-collapse:collapse}th,td{border:1px solid #30363d;padding:6px 13px}
 blockquote{margin:0;padding:0 1em;color:#9198a1;border-left:.25em solid #30363d}
 body{padding-bottom:72px}
 button{background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:3px 10px;cursor:pointer}
-#bar{position:fixed;top:8px;right:8px;display:flex;gap:6px}#bar form{margin:0}
+#bar{position:sticky;top:0;z-index:2;display:flex;justify-content:flex-end;align-items:center;flex-wrap:wrap;gap:6px;padding:8px 0;background:#0d1117}#bar form{margin:0}
+#connection{color:#b1bac4;font-size:12px;overflow-wrap:anywhere;min-width:0;margin-right:4px}
 #ask{position:fixed;bottom:0;left:0;right:0;display:flex;gap:6px;margin:0;padding:10px max(12px,calc(50vw - 430px));background:#0d1117;border-top:1px solid #30363d}
 #ask input{flex:1;background:#161b22;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:6px 10px}
 #sel{position:absolute;z-index:9}

@@ -36,7 +36,9 @@ export default function (pi: ExtensionAPI) {
 
 	const start = (ctx: ExtensionContext, topic?: string) => {
 		const { promise, resolve, reject } = Promise.withResolvers<string>();
-		const proc = spawn("python3", [SCRIPT, "--notify-stdout", "--stream-stdin", ...(topic ? ["--topic", topic] : [])], {
+		const host = "setInterval" in ctx && typeof ctx.setInterval === "function" ? "omp" : "pi";
+		const proc = spawn("python3", [SCRIPT, "--notify-stdout", "--stream-stdin", "--agent", host,
+			...(topic ? ["--topic", topic] : [])], {
 			cwd: ctx.cwd,
 			stdio: ["pipe", "pipe", "pipe"],
 		});
