@@ -1,7 +1,7 @@
 {
   "name": "lazy-wiki",
   "description": "Answer system questions as linked, on-demand wiki pages.",
-  "version": "0.8.4",
+  "version": "0.8.5",
   "skills": "./skills/",
   "mcpServers": "./.codex-plugin/mcp.json"
 }

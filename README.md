@@ -125,4 +125,8 @@ When you launch from an existing agent, the plugin sends requests to that sessio
 
 ## Config
 
-`LAZY_WIKI_ROOT` sets where pages live (default `~/.lazy-wiki/<cwd-with-dashes>`, one per repo or worktree; a relative path is relative to the repo root). The server writes `metadata.json` there with `context-root`: the dir the agent was started in, so a later session or app knows where to resume. Set it where the agent and its plugin monitor both see it, e.g. your shell profile.
+`LAZY_WIKI_ROOT` sets where pages live. The default is `~/.lazy-wiki/<cwd-with-dashes>`, one directory per repository or worktree. Relative paths start at the repository root.
+
+The server stores an ordered `context-roots` list in `metadata.json`. The original workspace comes first. For a linked worktree, the list also includes the main checkout. At startup, the server converts old metadata and discovers related wikis in the default storage directory.
+
+Open **Worktree wikis** from the main checkout to read saved pages. If the original worktree is gone, the wiki uses the first available context root, usually the main checkout. You can then generate pages from that checkout. The toolbar shows the active context path.

@@ -45,10 +45,12 @@ def server_url(process):
 
 
 class LazyWiki(unittest.TestCase):
-    def start(self, *args, env=ENV):
+    def start(self, *args, env=ENV, context_roots=None):
         self.root = Path(tempfile.mkdtemp())
         (self.root / "t").mkdir()
         (self.root / "t" / "index.md").write_text("# T\n[deeper](a.md) [ext](https://x.dev)\n")
+        if context_roots:
+            (self.root / "metadata.json").write_text(json.dumps({"context-roots": [str(root) for root in context_roots]}))
         p = subprocess.Popen([sys.executable, SCRIPT, "--root", self.root, "--no-open", *args], env=env, text=True,
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(p.communicate)  # runs after kill: reaps and closes pipes
@@ -60,7 +62,7 @@ class LazyWiki(unittest.TestCase):
         self.start()
         code, body = get(self.url + "t/")
         self.assertEqual(code, 200)
-        self.assertIn("Agent · Manual copy/paste", body)
+        self.assertIn('title="Copy and paste requests into chat">Manual</span>', body)
         self.assertEqual(get(self.url + "_marked.js")[0], 200)  # pages render with it
         code, body = get(self.url + "t/a.md")
         self.assertEqual(code, 202)
@@ -133,18 +135,70 @@ class LazyWiki(unittest.TestCase):
         self.addCleanup(p.kill)
         server_url(p)  # root set up; report startup failures instead of looping at EOF
         root = home / ".lazy-wiki" / str(cwd).replace("/", "-").replace(".", "-").replace("_", "-")
-        self.assertEqual(json.loads((root / "metadata.json").read_text()), {"context-root": str(cwd)})
+        self.assertEqual(json.loads((root / "metadata.json").read_text()), {"context-roots": [str(cwd)]})
         self.assertTrue((root / "server.pid").is_file())
         self.assertEqual((root / "old" / "index.md").read_text(), "# Old\n")
         self.assertFalse((cwd / "local_docs/lazy-wiki").exists())
 
     def test_notify_stdout(self):
-        p = self.start("--notify-stdout")
-        get(self.url + "t/a.md")
+        p = self.start("--notify-stdout", "--agent", "omp")
+        self.assertIn('title="Follow-ups over stdout">omp - Live session</span>', get(self.url + "t/a.md")[1])
         get(self.url + "t/a.md")  # deduplicated
         p.terminate()
         self.assertEqual(p.communicate(timeout=5)[0], f"LAZYWIKI generate {(self.root / 't' / 'a.md').resolve()}\n")
         self.assertFalse((self.root / "server.pid").exists())  # cleaned up on kill too
+
+    def test_main_checkout_discovers_and_migrates_worktree_wikis(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder).resolve()
+            main, worktree = base / "main checkout", base / "linked checkout"
+            subprocess.run(["git", "init", "-q", main], check=True)
+            subprocess.run(["git", "-C", main, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                            "commit", "-qm", "Initial", "--allow-empty"], check=True)
+            subprocess.run(["git", "-C", main, "worktree", "add", "-q", "--detach", worktree], check=True)
+            storage = base / "home" / ".lazy-wiki"
+            store = storage / re.sub(r"[^A-Za-z0-9-]", "-", str(worktree))
+            topic = store / "shared"
+            topic.mkdir(parents=True)
+            metadata = store / "metadata.json"
+            metadata.write_text(json.dumps({"context-root": str(worktree), "extra": True}))
+            (topic / "index.md").write_text("# Worktree index\n[Child](child.md) [Missing](missing.md)\n")
+            (topic / "child.md").write_text("# Worktree child\n")
+            local = storage / re.sub(r"[^A-Za-z0-9-]", "-", str(main)) / "shared"
+            local.mkdir(parents=True)
+            (local / "index.md").write_text("# Main index\n")
+            env = {**ENV, "HOME": str(storage.parent)}
+            for key in ("LAZY_WIKI_ROOT", "XDG_CONFIG_HOME"):
+                env.pop(key, None)
+            with subprocess.Popen([sys.executable, SCRIPT, "--no-open"], cwd=main, env=env, text=True,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+                try:
+                    url = server_url(process)
+                    route = f"_worktrees/{store.name}/shared/"
+                    self.assertIn(f"(/{route})", get(url)[1])
+                    self.assertIn("# Main index", get(url + "shared/")[1])
+                    self.assertIn("# Worktree index", get(url + route)[1])
+                    self.assertIn(f"Context root <code>{worktree}</code>", get(url + route)[1])
+                    self.assertIn("# Worktree child", get(url + route + "child.md")[1])
+                    self.assertEqual(get(url + route + "missing.md")[0], 404)
+                    self.assertEqual(json.loads(metadata.read_text()), {
+                        "context-roots": [str(worktree), str(main)], "extra": True,
+                    })
+                    subprocess.run(["git", "-C", main, "worktree", "remove", worktree], check=True)
+                    body = get(url + route)[1]
+                    self.assertIn(f"Context root <code>{main}</code>", body)
+                    token = re.search(r'"token": "([^"]+)"', body)[1]
+                    self.assertEqual(get(url + route + "missing.md")[0], 202)
+                    request = urllib.request.Request(url + "_act", data=urllib.parse.urlencode({
+                        "token": token, "store": store.name, "topic": "shared", "page": "index",
+                        "kind": "ask", "text": "Why?",
+                    }).encode())
+                    with urllib.request.urlopen(request) as response:
+                        self.assertEqual(json.load(response)["go"], f"/{route}1-why.md")
+                    self.assertIn("[Why?](1-why.md)", (topic / "index.md").read_text())
+                finally:
+                    process.terminate()
+                    process.communicate(timeout=5)
 
     def wait_for_draft(self, predicate):
         deadline = time.monotonic() + 8
@@ -161,7 +215,7 @@ class LazyWiki(unittest.TestCase):
         p = self.start("--notify-stdout", "--stream-stdin", "--agent", "omp")
         body = get(self.url + "t/a.md")[1]
         self.assertIn("draft-preview", body)
-        self.assertIn("Omp · Live session · Draft preview", body)
+        self.assertIn('title="Draft preview">omp - Live session</span>', body)
         target = self.root.resolve() / "t" / "a.md"
         self.assertEqual(p.stdout.readline().strip(), f"LAZYWIKI generate {target}")
         p.stdin.write(json.dumps({"path": str(target), "draft": "# A draft"}) + "\n")
@@ -174,7 +228,7 @@ class LazyWiki(unittest.TestCase):
         p.terminate()
         self.assertEqual(p.wait(timeout=5), 0)
 
-    def start_acp(self, *args):
+    def start_acp(self, *args, context_roots=None):
         agent_dir = tempfile.TemporaryDirectory()
         self.addCleanup(agent_dir.cleanup)
         folder = Path(agent_dir.name)
@@ -195,6 +249,7 @@ for line in sys.stdin:
     if request["method"] == "initialize":
         result = {"protocolVersion": request["params"]["protocolVersion"]}
     elif request["method"] == "session/new":
+        (folder / "cwd").write_text(request["params"]["cwd"])
         result = {"sessionId": "test"}
     elif request["method"] == "session/prompt":
         prompt = request["params"]["prompt"][0]["text"]
@@ -228,17 +283,17 @@ for line in sys.stdin:
         result = {"stopReason": "end_turn" if stop == "invalid" else stop}
     print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
 """)
-        self.start("--acp-command", shlex.join([sys.executable, str(script)]), *args)
+        self.start("--acp-command", shlex.join([sys.executable, str(script)]), *args, context_roots=context_roots)
         return folder
 
     @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
     def test_acp_streams_once_and_only_saves_after_success(self):
-        folder = self.start_acp()
+        folder = self.start_acp("--agent", "omp")
         target = self.root / "t" / "a.md"
         for _ in range(2):
             code, body = get(self.url + "t/a.md")
             self.assertEqual(code, 202)
-            self.assertIn(f"{Path(sys.executable).name} · ACP · Draft streaming", body)
+            self.assertIn('title="Draft streaming">omp - ACP</span>', body)
         self.wait_for_draft(lambda snapshot: snapshot["draft"] == "# A")
         self.assertFalse(target.exists())
         (folder / "finish").write_text("end_turn")
@@ -247,11 +302,23 @@ for line in sys.stdin:
         self.assertEqual(target.read_text(), "# A\n\n## Answer\nThis is the answer.\n")
 
     @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
+    def test_acp_runs_in_the_first_available_context_root(self):
+        with tempfile.TemporaryDirectory() as folder:
+            main = Path(folder).resolve()
+            agent = self.start_acp(context_roots=[main / "missing-worktree", main])
+            (agent / "finish").write_text("end_turn")
+            code, body = get(self.url + "t/a.md")
+            self.assertEqual(code, 202)
+            self.assertIn(f"Context root <code>{main}</code>", body)
+            self.wait_for_draft(lambda snapshot: snapshot["state"] == "ready")
+            self.assertEqual((agent / "cwd").read_text(), str(main))
+
+    @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
     def test_acp_completion_only_and_interrupted_retry(self):
         folder = self.start_acp("--acp-completion-only")
         code, body = get(self.url + "t/a.md")
         self.assertEqual(code, 202)
-        self.assertIn("ACP · Completed pages", body)
+        self.assertIn(f'title="Completed pages">{Path(sys.executable).name} - ACP</span>', body)
         token = re.search(r'name="token" value="([^"]+)"', body)[1]
         self.assertEqual(self.wait_for_draft(lambda _: True)["draft"], "")
         (folder / "finish").write_text("cancelled")
@@ -319,7 +386,7 @@ for line in sys.stdin:
         get(self.url + "t/a.md")
         get(self.url + "t/a.md")  # one queue entry despite browser reloads
         body = get(self.url + "t/")[1]
-        self.assertIn("Codex · Live session · Codex queue", body)
+        self.assertIn('title="Codex queue">Codex - Live session</span>', body)
         token = re.search(r'"token": "([^\"]+)"', body)[1]
         instruction = "keep 'quotes' and $(literal) text"
         with urllib.request.urlopen(urllib.request.Request(self.url + "_act", data=urllib.parse.urlencode(
@@ -336,7 +403,7 @@ for line in sys.stdin:
         self.start(env=env)
         body = get(self.url + "t/a.md")[1]
         self.assertIn("No agent connection", body)
-        self.assertIn("Codex · Manual copy/paste", body)
+        self.assertIn("Codex - Manual</span>", body)
         self.assertIn(f"[lazy-wiki] generate {self.root.resolve()}/t/a.md", body)
         self.assertEqual(len(calls.read_text().splitlines()), 1)
 

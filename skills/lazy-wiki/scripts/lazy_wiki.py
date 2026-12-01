@@ -3,6 +3,7 @@
 
 import argparse
 import asyncio
+import hashlib
 import html
 import json
 import os
@@ -24,10 +25,14 @@ import agent
 from acp_writer import COMMANDS, DRAFT_LIMIT, Writer
 from agent import log, notify, open_viewer, wake_mode
 from pages import NAME, add_dig_deeper, is_stub, lint, link_selection, new_page_name, page_tree
+from wiki_roots import active_context, migrate, related_stores
 
 REWAKE_S = 300  # re-send a request if the page still doesn't exist after this long
 
 ROOT = Path()
+RELATED = {}
+CONTEXT_ROOTS = ()
+LAUNCH_WORKSPACE = Path()
 URL = ""
 pending: dict[str, float] = {}
 drafts: dict[str, str] = {}
@@ -36,7 +41,7 @@ permissions = {}
 writer = None
 stream_stdin = False
 agent_name = ""
-AGENT_NAMES = {"pi": "Pi", "omp": "Omp", "claude": "Claude Code", "codex": "Codex", "cursor": "Cursor"}
+AGENT_NAMES = {"pi": "Pi", "omp": "omp", "claude": "Claude Code", "codex": "Codex", "cursor": "Cursor"}
 lock = threading.Lock()
 
 WEB = Path(__file__).with_name("web")
@@ -59,7 +64,7 @@ MARKED = Path(__file__).with_name("marked.min.js").read_text()
 DRAFT = (WEB / "draft.js").read_text()
 
 
-def start_generation(path, instruction=""):
+def start_generation(path, instruction="", store_key=""):
     key = str(path)
     with lock:
         if key in pending or key in failures or path.exists():
@@ -92,7 +97,11 @@ def start_generation(path, instruction=""):
                 if not permissions[key]:
                     del permissions[key]
 
-    writer.submit(path, instruction, update, done, permission)
+    workspace = active_context(store_info(store_key)[1])
+    if workspace is None:
+        done("No context root is available.")
+    else:
+        writer.submit(path, instruction, update, done, permission, workspace)
 
 
 def read_live_drafts():
@@ -117,33 +126,55 @@ def generating(topic_dir):
         return {Path(k).stem for k in pending if Path(k).parent == topic_dir}
 
 
-def connection_label():
+def connection_indicator():
     if writer:
-        connection = "ACP · Completed pages" if writer.completion_only else "ACP · Draft streaming"
+        connection = "ACP"
+        detail = "Completed pages" if writer.completion_only else "Draft streaming"
     else:
-        connection = {
-            "stdout": "Live session · Draft preview" if stream_stdin else "Live session · Follow-ups",
-            "codex": "Live session · Codex queue",
-            "hc": "Live session · Herdr",
-            "none": "Manual copy/paste",
+        connection, detail = {
+            "stdout": ("Live session", "Draft preview" if stream_stdin else "Follow-ups over stdout"),
+            "codex": ("Live session", "Codex queue"),
+            "hc": ("Herdr", "Follow-ups to the live session"),
+            "none": ("Manual", "Copy and paste requests into chat"),
         }[agent.MODE]
-    return f"{agent_name or 'Agent'} · {connection}"
+    label = f"{agent_name} - {connection}" if agent_name else connection
+    return f'<span id="connection" title="{html.escape(detail)}">{html.escape(label)}</span>'
 
 
-def doc(title, body, refresh=False, markdown=False, mtime=None, copy=None, page=None, warnings=(), nav=""):
+def store_info(key):
+    return RELATED.get(key) if key else (ROOT, CONTEXT_ROOTS)
+
+
+def can_generate(key, roots):
+    context = active_context(roots)
+    if not key:
+        return context is not None
+    return not roots[0].is_dir() and context is not None and (writer or context == LAUNCH_WORKSPACE)
+
+
+def topic_url(key, topic):
+    return f"/_worktrees/{key}/{topic}/" if key else f"/{topic}/"
+
+
+def doc(title, body, refresh=False, markdown=False, mtime=None, copy=None, page=None, warnings=(), nav="", topics=False,
+        store_key=""):
     """page: (topic, name) of a written page; adds the ask box, selection button and limit banner."""
     meta = '<meta http-equiv="refresh" content="3">' if refresh else ""
     copy = COPY.format(label=copy[0], text=html.escape(copy[1])) if copy else ""
     extra = banner = ""
-    if page:
+    if page or topics:
         copy = '<button onclick="location.href=\'/\'">Topics</button>' + copy
-        lw = json.dumps({"token": TOKEN, "topic": page[0], "page": page[1]})
+    if page:
+        lw = json.dumps({"token": TOKEN, "topic": page[0], "page": page[1], "store": store_key})
         extra = f"<script>const LW = {lw};</script>{ACTIONS}"
     if warnings:
         w = html.escape("; ".join(warnings))
         banner = f'<div id="lint">Page format: {w} <button class="fix" data-text="{w}">Fix</button></div>'
+    _, roots = store_info(store_key)
+    context = active_context(roots)
+    context_label = f'<span id="context-root">Context root <code>{html.escape(str(context) if context else "Unavailable")}</code></span>'
     return (f'<!doctype html><meta charset="utf-8">{meta}<title>{html.escape(title)}</title>{STYLE}'
-            f'<div id="bar"><span id="connection">{html.escape(connection_label())}</span>{copy}{STOP}</div>{banner}'
+            f'<div id="bar">{context_label}{connection_indicator()}{copy}{STOP}</div>{banner}'
             f'<pre id="md">{body}</pre>{f'<pre id="nav">{nav}</pre>' if nav else ""}{RENDER if markdown else ""}{LIVE.replace('__MTIME__', mtime) if mtime else ""}{extra}')
 
 
@@ -168,6 +199,14 @@ class Handler(BaseHTTPRequestHandler):
     def not_found(self, msg="Not found."):
         self.reply(404, doc("not found", msg))
 
+    def action_path(self, form):
+        key, topic, page = (form.get(field, "") for field in ("store", "topic", "page"))
+        store = store_info(key)
+        if not (store and NAME.fullmatch(topic) and NAME.fullmatch(page) and can_generate(key, store[1])):
+            return None
+        path = store[0] / topic / f"{page}.md"
+        return path if path.resolve() == path else None
+
     def do_POST(self):
         form = {k: v[0] for k, v in parse_qs(self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()).items()}
         if form.get("token") != TOKEN:
@@ -175,13 +214,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/_act":
             return self.act(form)
         if self.path == "/_permission" and writer:
-            topic, page = form.get("topic", ""), form.get("page", "")
-            if not (NAME.fullmatch(topic) and NAME.fullmatch(page)):
+            path = self.action_path(form)
+            if path is None:
                 return self.not_found()
-            key = str(ROOT / topic / f"{page}.md")
             option = form.get("option")
             with lock:
-                request = permissions.get(key, {}).get(form.get("request"))
+                request = permissions.get(str(path), {}).get(form.get("request"))
                 if not request or (option is not None and option not in request[2]):
                     return self.reply(409, "Permission request expired.")
                 if request[3].done() or not request[3].set_running_or_notify_cancel():
@@ -189,15 +227,13 @@ class Handler(BaseHTTPRequestHandler):
                 request[3].set_result(option)
             return self.reply(200, "")
         if self.path == "/_retry" and writer:
-            topic, page = form.get("topic", ""), form.get("page", "")
-            if not (NAME.fullmatch(topic) and NAME.fullmatch(page)):
-                return self.not_found()
-            path = ROOT / topic / f"{page}.md"
-            if not path.is_file() and not self.valid_stub(path):
+            path = self.action_path(form)
+            if path is None or (not path.is_file() and not self.valid_stub(path)):
                 return self.not_found()
             with lock:
                 failures.pop(str(path), None)
-            return self.reply(303, "", [("Location", f"/{topic}/{page}.md")])
+            location = topic_url(form.get("store", ""), form["topic"]) + path.name
+            return self.reply(303, "", [("Location", location)])
         if self.path != "/_stop":
             return self.not_found()
         log("stopped from the browser")
@@ -206,20 +242,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def act(self, form):
         """Ask box and selection: 'ask'/'explain' link a new page and request it; 'change' requests an edit."""
-        topic, page, kind = form.get("topic", ""), form.get("page", ""), form.get("kind")
+        kind = form.get("kind")
         text = " ".join(form.get("text", "").split())[:500]
-        path = ROOT / topic / f"{page}.md"
-        if not (NAME.match(topic) and NAME.match(page) and path.resolve() == path
-                and path.is_file() and text and kind in ("ask", "explain", "change")):
+        path = self.action_path(form)
+        if not (path and path.is_file() and text and kind in ("ask", "explain", "change")):
             return self.reply(400, "bad request", ctype="text/plain")
         result = {}
         if kind == "change":
             msg = f"change {path}: {text}"
         else:
             msg, href = self.link_new_page(path, kind, text)
-            result["go"] = f"/{topic}/{href}"
+            result["go"] = topic_url(form.get("store", ""), form["topic"]) + href
             if writer:
-                start_generation(path.parent / href, f"{kind} from {path.name}: {text}")
+                start_generation(path.parent / href, f"{kind} from {path.name}: {text}", form.get("store", ""))
                 return self.reply(200, json.dumps(result), ctype="application/json")
         notify(msg)
         if agent.MODE == "none":
@@ -251,21 +286,33 @@ class Handler(BaseHTTPRequestHandler):
         parts = [p for p in raw.split("/") if p]
         if not parts:
             return self.get_topics(query)
+        store_key = ""
+        if parts[0] == "_worktrees":
+            if len(parts) < 3 or parts[1] not in RELATED:
+                return self.not_found()
+            store_key, parts = parts[1], parts[2:]
         topic, page = parts[0], (parts[1] if len(parts) > 1 else "index").removesuffix(".md")
         if len(parts) > 2 or not NAME.match(topic) or not NAME.match(page):
             return self.not_found()
         if len(parts) == 1 and not raw.endswith("/"):  # relative links need the trailing slash
-            return self.reply(301, "", [("Location", f"/{topic}/")])
-        path = ROOT / topic / f"{page}.md"
-        if query == "draft" and (writer or stream_stdin):
+            return self.reply(301, "", [("Location", topic_url(store_key, topic))])
+        store, roots = store_info(store_key)
+        path = store / topic / f"{page}.md"
+        if path.resolve() != path:
+            return self.not_found()
+        writable = can_generate(store_key, roots)
+        if query == "draft" and writable and (writer or stream_stdin):
             if not path.is_file() and not self.valid_stub(path):
                 return self.not_found()
             return self.draft_status(path)
         if path.is_file():
-            return self.get_page(topic, page, path, query)
+            return self.get_page(topic, page, path, query, store_key, writable)
         if not self.valid_stub(path):
             return self.not_found("Not found. Only pages linked from an existing page are generated.")
-        self.get_stub(topic, page, path)
+        if not writable:
+            return self.reply(404, doc("Context root", "Open this wiki from its context root to generate missing pages.",
+                                       store_key=store_key))
+        self.get_stub(topic, page, path, store_key)
 
     def valid_stub(self, path):
         return (path.resolve() == path and path.parent.is_dir()
@@ -289,49 +336,64 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200, json.dumps({"state": state, "draft": draft, "error": error, "permissions": requests}),
                    [("Cache-Control", "no-store")], ctype="application/json")
 
-    def draft_page(self, topic, page, path, copy=None):
+    def draft_page(self, topic, page, path, store_key, copy=None):
         retry = ""
         if writer:
             retry = (f'<form method="post" action="/_retry">'
                      f'<input type="hidden" name="token" value="{TOKEN}">'
                      f'<input type="hidden" name="topic" value="{topic}">'
                      f'<input type="hidden" name="page" value="{page}">'
+                     f'<input type="hidden" name="store" value="{store_key}">'
                      '<button id="draft-retry" hidden>Retry</button></form>')
         controls = (f'<p id="draft-status" role="status">Generating…</p>'
                     f'<article id="draft-preview" hidden></article>{retry}'
-                    f'<div id="draft-permissions" data-token="{TOKEN}" data-topic="{topic}" data-page="{page}"></div>'
+                    f'<div id="draft-permissions" data-token="{TOKEN}" data-topic="{topic}" data-page="{page}" data-store="{store_key}"></div>'
                     f'<script type="module">{DRAFT}</script>')
         self.reply(202, doc(f"Generating {page}", f"# {page}", markdown=True,
-                            nav=nav(path.parent, page), copy=copy) + controls)
+                            nav=nav(path.parent, page), copy=copy, store_key=store_key) + controls)
 
     def get_topics(self, query):
         topics = sorted((d for d in ROOT.iterdir() if d.is_dir()), key=lambda d: -d.stat().st_mtime)
+        shared = [(key, roots[0], path) for key, (store, roots) in RELATED.items()
+                  for path in store.iterdir()
+                  if NAME.fullmatch(path.name) and not path.is_symlink() and (path / "index.md").is_file()]
+        shared.sort(key=lambda item: (str(item[1]), item[2].name))
         # A new topic dir bumps ROOT; its first page bumps the topic dir.
-        mtime = f"{max([ROOT.stat().st_mtime_ns] + [d.stat().st_mtime_ns for d in topics])}-{agent.MODE}"
+        directories = [ROOT, *topics, *(store for store, _ in RELATED.values()), *(p for _, _, p in shared)]
+        mtime = f"{max(d.stat().st_mtime_ns for d in directories)}-{agent.MODE}"
         if query == "mtime":
             return self.reply(200, mtime, ctype="text/plain")
-        self.reply(200, doc("lazy-wiki", html.escape("# lazy-wiki\n" + ("\n".join(
-            f"- [{d.name}]({d.name}/)" for d in topics) or "No topics yet.")), markdown=True, mtime=mtime))
+        lines = [f"- [{d.name}]({d.name}/)" for d in topics]
+        if shared:
+            lines.extend(("", "## Worktree wikis", ""))
+            for key, workspace, path in shared:
+                worktree = workspace.name.replace("[", "(").replace("]", ")").replace("\n", " ")
+                lines.append(f"- [{path.name}](/_worktrees/{key}/{path.name}/) ({worktree})")
+        self.reply(200, doc("lazy-wiki", html.escape("# lazy-wiki\n" + ("\n".join(lines) or "No topics yet.")),
+                            markdown=True, mtime=mtime))
 
-    def get_page(self, topic, page, path, query):
+    def get_page(self, topic, page, path, query, store_key, writable):
         topic_dir = path.parent
         with lock:
             pending.pop(str(path), None)
             drafts.pop(str(path), None)
             failures.pop(str(path), None)
         # Any page in the topic changing, or a new request, reloads open pages, so the tree stays current.
-        mtime = f"{max(p.stat().st_mtime_ns for p in topic_dir.glob('*.md'))}-{len(generating(topic_dir))}-{agent.MODE}"
+        context = active_context(store_info(store_key)[1])
+        context_version = hashlib.sha256(os.fsencode(context)).hexdigest()[:12] if context else "unavailable"
+        mtime = f"{max(p.stat().st_mtime_ns for p in topic_dir.glob('*.md'))}-{len(generating(topic_dir))}-{agent.MODE}-{context_version}"
         if query == "mtime":
             return self.reply(200, mtime, ctype="text/plain")
         md = path.read_text(errors="replace")
         self.reply(200, doc(f"{topic}/{page}", html.escape(md), markdown=True, mtime=mtime, nav=nav(topic_dir, page),
-                            copy=("Copy path", str(path)), page=(topic, page), warnings=lint(md)))
+                            copy=("Copy path", str(path)), page=(topic, page) if writable else None,
+                            warnings=lint(md) if writable else (), topics=not writable, store_key=store_key))
 
-    def get_stub(self, topic, page, path):
+    def get_stub(self, topic, page, path, store_key):
         """A linked page that isn't written yet: request it from the agent (again after REWAKE_S) and show a waiting page."""
         if writer:
-            start_generation(path)
-            return self.draft_page(topic, page, path)
+            start_generation(path, store_key=store_key)
+            return self.draft_page(topic, page, path, store_key)
         with lock:
             since = pending.get(str(path))
             send = since is None or time.time() - since > REWAKE_S
@@ -341,13 +403,14 @@ class Handler(BaseHTTPRequestHandler):
             notify(f"generate {path}")
         request = f"[lazy-wiki] generate {path}"
         if stream_stdin:
-            return self.draft_page(topic, page, path, copy=("Copy request", request))
+            return self.draft_page(topic, page, path, store_key, copy=("Copy request", request))
         hint = (f"No agent connection: click Copy request and paste it into the agent chat:\n{request}" if agent.MODE == "none"
                 else f"Requested from the agent {int(time.time() - since)} s ago. "
                      f"Re-sent every {REWAKE_S // 60} min; if nothing comes, Copy request and paste it into the agent chat.")
         self.reply(202, doc(f"generating {page}", html.escape(
             f"Generating `{topic}/{page}.md`\n\n{hint}\n\nThis page reloads every 3 s. Reload by hand if your browser ignores refresh."),
-            refresh=True, markdown=True, nav=nav(path.parent, page), copy=("Copy request", request)))
+            refresh=True, markdown=True, nav=nav(path.parent, page), copy=("Copy request", request),
+            store_key=store_key))
 
     def log_message(self, fmt, *args):
         pass
@@ -412,7 +475,7 @@ def parse_args():
     ap.add_argument("--notify-stdout", action="store_true",
                     help="print requests to stdout; only when the harness watches it (omp service notify)")
     ap.add_argument("--stream-stdin", action="store_true", help=argparse.SUPPRESS)
-    ap.add_argument("--agent", choices=AGENT_NAMES, help="identify the host for existing-session or manual requests")
+    ap.add_argument("--agent", choices=AGENT_NAMES, help="identify the host or adapter in the toolbar")
     acp = ap.add_mutually_exclusive_group()
     acp.add_argument("--acp", choices=COMMANDS, help="start an ACP agent for missing wiki pages")
     acp.add_argument("--acp-command", help="override the ACP launch command, with arguments")
@@ -425,16 +488,20 @@ def parse_args():
 
 
 def main():
-    global ROOT, URL, writer, stream_stdin, agent_name
+    global ROOT, RELATED, CONTEXT_ROOTS, LAUNCH_WORKSPACE, URL, writer, stream_stdin, agent_name
     args = parse_args()
     ROOT = args.root.expanduser().resolve()
     check_not_tracked(ROOT)
     ROOT.mkdir(parents=True, exist_ok=True)
-    meta = ROOT / "metadata.json"  # lets a later session or app find where to resume
-    if not meta.exists():
-        meta.write_text(json.dumps({"context-root": os.getcwd()}, indent=2) + "\n")
+    workspace = Path.cwd().resolve()
+    LAUNCH_WORKSPACE = workspace
+    try:
+        CONTEXT_ROOTS = migrate(ROOT, workspace)
+    except (OSError, ValueError, RuntimeError) as error:
+        sys.exit(f"lazy-wiki: could not read or migrate metadata: {error}")
     if ROOT == default_root().resolve():  # only when not overridden
         migrate_local_docs()
+    RELATED = related_stores(ROOT, workspace, default_root().expanduser().resolve().parent)
     agent.MODE = wake_mode(args.notify_stdout)
     stream_stdin = args.stream_stdin and args.notify_stdout
     host = args.agent or ("codex" if os.environ.get("CODEX_THREAD_ID") else
@@ -448,11 +515,8 @@ def main():
             command = COMMANDS[args.acp] if args.acp else shlex.split(args.acp_command)
             if not command or not shutil.which(command[0]):
                 raise ValueError(f"ACP command not found: {command[0] if command else '(empty)'}")
-            workspace = Path(json.loads(meta.read_text())["context-root"]).resolve(strict=True)
-            if not workspace.is_dir():
-                raise ValueError("the wiki workspace is not a directory")
-            writer = Writer(command, workspace, args.acp_completion_only)
-            agent_name = AGENT_NAMES[args.acp] if args.acp else Path(command[0]).name
+            writer = Writer(command, args.acp_completion_only)
+            agent_name = AGENT_NAMES.get(args.acp or args.agent) or Path(command[0]).name
         except ImportError:
             sys.exit("lazy-wiki: install the optional ACP SDK with python3 -m pip install 'agent-client-protocol>=1,<2'")
         except (OSError, KeyError, TypeError, ValueError) as error:

@@ -46,12 +46,11 @@ def page_prompt(path, instruction):
 
 
 class Writer:
-    def __init__(self, command, workspace, completion_only=False):
+    def __init__(self, command, completion_only=False):
         from acp import PROTOCOL_VERSION, Client, spawn_agent_process
         from acp.schema import AllowedOutcome, DeniedOutcome, RequestPermissionResponse, TextContentBlock
 
         self.command = command
-        self.workspace = workspace
         self.completion_only = completion_only
         self.spawn = spawn_agent_process
         self.protocol_version = PROTOCOL_VERSION
@@ -95,8 +94,8 @@ class Writer:
         self.thread.start()
         self.active = asyncio.Lock()
 
-    def submit(self, path, instruction, update, done, permission):
-        future = asyncio.run_coroutine_threadsafe(self.generate(path, instruction, update, permission), self.loop)
+    def submit(self, path, instruction, update, done, permission, workspace):
+        future = asyncio.run_coroutine_threadsafe(self.generate(path, instruction, update, permission, workspace), self.loop)
 
         def finish(result):
             try:
@@ -110,13 +109,13 @@ class Writer:
 
         future.add_done_callback(finish)
 
-    async def generate(self, path, instruction, update, permission):
+    async def generate(self, path, instruction, update, permission, workspace):
         async with self.active:
             if path.exists():
                 return
-            await asyncio.wait_for(self.write_page(path, instruction, update, permission), TIMEOUT)
+            await asyncio.wait_for(self.write_page(path, instruction, update, permission, workspace), TIMEOUT)
 
-    async def write_page(self, path, instruction, update, permission):
+    async def write_page(self, path, instruction, update, permission, workspace):
         with tempfile.TemporaryDirectory(prefix="lazy-wiki-") as folder:
             staged = Path(folder) / "page.md"
             prompt = page_prompt(path, instruction)
@@ -126,13 +125,13 @@ class Writer:
                 prompt += ("\n\nReturn only the complete Markdown page as plain assistant text, "
                            "starting with its # title. Leave the wiki files alone.")
             client = self.client((lambda _: None) if self.completion_only else update, permission)
-            async with self.spawn(client, *self.command, cwd=self.workspace,
+            async with self.spawn(client, *self.command, cwd=workspace,
                                   env=os.environ.copy(), transport_kwargs={"stderr": None},
                                   use_unstable_protocol=True) as (conn, _):
                 initialized = await conn.initialize(protocol_version=self.protocol_version)
                 if any(method.id == "cursor_login" for method in initialized.auth_methods or ()):
                     await conn.authenticate(method_id="cursor_login")
-                session = await conn.new_session(cwd=str(self.workspace), mcp_servers=[])
+                session = await conn.new_session(cwd=str(workspace), mcp_servers=[])
                 client.session_id = session.session_id
                 response = await conn.prompt(session_id=session.session_id, prompt=[self.text_block(text=prompt)])
                 if response.stop_reason != "end_turn":

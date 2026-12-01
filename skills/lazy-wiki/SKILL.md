@@ -11,9 +11,11 @@ Short top page now; deeper pages when user opens their links. Local server shows
 
 **No question:** List topic subdirs in `<root>` (ignore files); show each `index.md`’s `# title` if present. If any exist, ask whether to start a new lazy-wiki (then ask its question) or load one (**Resume**); otherwise ask for the question. Use the ask tool if available, else ask in chat.
 
+**Browse:** If the user asks to browse existing or worktree wikis, start the server without a topic (§3). The index shows saved pages from related worktrees under **Worktree wikis**.
+
 Investigate fully first; format rules limit pages, not reading.
 
-`<root>` = `$LAZY_WIKI_ROOT` if set (relative to repo root), else `~/.lazy-wiki/<cwd-with-dashes>/`: `echo ~/.lazy-wiki/$(pwd -P | sed 's/[^A-Za-z0-9-]/-/g')`, run from repo root. One `<root>` per repo or worktree; the server writes `<root>/metadata.json` (`context-root`). Topic dir: `<root>/<topic>/` (kebab-case); later sessions resume it. If `<root>` is inside the repo, before first write `git check-ignore -q <root>/` must succeed, else stop and tell user (the server also refuses to start). Never commit there.
+`<root>` = `$LAZY_WIKI_ROOT` if set (relative to repo root), else `~/.lazy-wiki/<cwd-with-dashes>/`: `echo ~/.lazy-wiki/$(pwd -P | sed 's/[^A-Za-z0-9-]/-/g')`, run from repo root. Each repo or worktree has its own `<root>`. In `<root>/metadata.json`, `context-roots` lists the original workspace first and the main checkout when applicable. Topic dir: `<root>/<topic>/` (kebab-case); later sessions resume it. If `<root>` is inside the repo, before first write `git check-ignore -q <root>/` must succeed, else stop and tell user (the server also refuses to start). Never commit there.
 
 Write:
 
@@ -90,4 +92,4 @@ For `generate`:
 3. Parent wrong → fix parent, add `Corrected: ...` under its Caveats.
 4. No chat reply; the open page reloads itself. Report only failures or blockers in chat.
 
-Ignore paths outside `<root>`.
+For a related wiki outside `<root>`, handle the request only if the page is inside that wiki's storage directory under `~/.lazy-wiki/`. Read its `metadata.json`. Its original context root must be missing, and its first available context root must be the current checkout. Ignore other paths outside `<root>`.
