@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Run: python3 test_lazy_wiki.py"""
 
+import importlib.util
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import urllib.error
 import urllib.parse
@@ -17,6 +20,7 @@ from unittest.mock import patch
 import codex_status
 import agent
 import lazy_wiki
+from acp_writer import publish
 
 SCRIPT = Path(__file__).with_name("lazy_wiki.py")
 ENV = {k: v for k, v in os.environ.items() if k not in ("OMPCODE", "HC_TERMINAL_ID", "CODEX_THREAD_ID")}
@@ -46,7 +50,7 @@ class LazyWiki(unittest.TestCase):
         (self.root / "t").mkdir()
         (self.root / "t" / "index.md").write_text("# T\n[deeper](a.md) [ext](https://x.dev)\n")
         p = subprocess.Popen([sys.executable, SCRIPT, "--root", self.root, "--no-open", *args], env=env, text=True,
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(p.communicate)  # runs after kill: reaps and closes pipes
         self.addCleanup(p.kill)
         self.url = server_url(p)
@@ -140,6 +144,156 @@ class LazyWiki(unittest.TestCase):
         p.terminate()
         self.assertEqual(p.communicate(timeout=5)[0], f"LAZYWIKI generate {(self.root / 't' / 'a.md').resolve()}\n")
         self.assertFalse((self.root / "server.pid").exists())  # cleaned up on kill too
+
+    def wait_for_draft(self, predicate):
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            code, body = get(self.url + "t/a.md?draft")
+            self.assertEqual(code, 200)
+            snapshot = json.loads(body)
+            if predicate(snapshot):
+                return snapshot
+            time.sleep(0.03)
+        self.fail(f"Draft did not reach the expected state: {snapshot}")
+
+    def test_live_session_can_preview_and_publish_its_own_file(self):
+        p = self.start("--notify-stdout", "--stream-stdin")
+        self.assertIn("draft-preview", get(self.url + "t/a.md")[1])
+        target = self.root.resolve() / "t" / "a.md"
+        self.assertEqual(p.stdout.readline().strip(), f"LAZYWIKI generate {target}")
+        p.stdin.write(json.dumps({"path": str(target), "draft": "# A draft"}) + "\n")
+        p.stdin.flush()
+        self.wait_for_draft(lambda snapshot: snapshot["draft"] == "# A draft")
+        self.assertFalse(target.exists())
+        target.write_text("# A finished page\n")
+        self.wait_for_draft(lambda snapshot: snapshot["state"] == "ready")
+        self.assertIn("# A finished page", get(self.url + "t/a.md")[1])
+        p.terminate()
+        self.assertEqual(p.wait(timeout=5), 0)
+
+    def start_acp(self, *args):
+        agent_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(agent_dir.cleanup)
+        folder = Path(agent_dir.name)
+        script = folder / "agent.py"
+        script.write_text(r"""
+import json
+import re
+import sys
+import time
+from pathlib import Path
+
+folder = Path(__file__).parent
+for line in sys.stdin:
+    request = json.loads(line)
+    if "id" not in request:
+        continue
+    result = {}
+    if request["method"] == "initialize":
+        result = {"protocolVersion": request["params"]["protocolVersion"]}
+    elif request["method"] == "session/new":
+        result = {"sessionId": "test"}
+    elif request["method"] == "session/prompt":
+        prompt = request["params"]["prompt"][0]["text"]
+        with (folder / "calls").open("a") as log:
+            log.write("prompt\n")
+        assert "Link text in index.md: deeper" in prompt
+        if (folder / "permission").exists():
+            params = {"sessionId": "test", "toolCall": {"toolCallId": "tool", "title": "Read fixture"},
+                      "options": [{"optionId": "once", "kind": "allow_once", "name": "Allow once"}]}
+            print(json.dumps({"jsonrpc": "2.0", "id": 99, "method": "session/request_permission",
+                              "params": params}), flush=True)
+            decision = json.loads(sys.stdin.readline())
+            assert decision["result"]["outcome"]["optionId"] == "once", decision
+        staged = re.search(r"Write the complete Markdown to (.+)\. Leave the wiki", prompt)
+        def chunk(text):
+            payload = {"sessionId": "test", "update": {"sessionUpdate": "agent_message_chunk",
+                       "content": {"type": "text", "text": text}}}
+            print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": payload}), flush=True)
+        if not staged:
+            chunk("# A")
+        deadline = time.monotonic() + 10
+        while not (folder / "finish").exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        stop = (folder / "finish").read_text()
+        if stop == "end_turn":
+            page = "# A\n\n## Answer\nThis is the answer.\n"
+            if staged:
+                Path(staged[1]).write_text(page)
+            else:
+                chunk(page[3:])
+        result = {"stopReason": "end_turn" if stop == "invalid" else stop}
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+""")
+        self.start("--acp-command", shlex.join([sys.executable, str(script)]), *args)
+        return folder
+
+    @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
+    def test_acp_streams_once_and_only_saves_after_success(self):
+        folder = self.start_acp()
+        target = self.root / "t" / "a.md"
+        for _ in range(2):
+            self.assertEqual(get(self.url + "t/a.md")[0], 202)
+        self.wait_for_draft(lambda snapshot: snapshot["draft"] == "# A")
+        self.assertFalse(target.exists())
+        (folder / "finish").write_text("end_turn")
+        self.wait_for_draft(lambda snapshot: snapshot["state"] == "ready")
+        self.assertEqual((folder / "calls").read_text().splitlines(), ["prompt"])
+        self.assertEqual(target.read_text(), "# A\n\n## Answer\nThis is the answer.\n")
+
+    @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
+    def test_acp_completion_only_and_interrupted_retry(self):
+        folder = self.start_acp("--acp-completion-only")
+        code, body = get(self.url + "t/a.md")
+        self.assertEqual(code, 202)
+        token = re.search(r'name="token" value="([^"]+)"', body)[1]
+        self.assertEqual(self.wait_for_draft(lambda _: True)["draft"], "")
+        (folder / "finish").write_text("cancelled")
+        self.wait_for_draft(lambda snapshot: snapshot["state"] == "failed")
+        target = self.root / "t" / "a.md"
+        self.assertFalse(target.exists())
+        (folder / "finish").write_text("end_turn")
+        with urllib.request.urlopen(urllib.request.Request(
+                self.url + "_retry", data=urllib.parse.urlencode(
+                    {"token": token, "topic": "t", "page": "a"}).encode())) as response:
+            self.assertIn(response.status, (200, 202))
+        self.wait_for_draft(lambda snapshot: snapshot["state"] == "ready")
+        self.assertTrue(target.is_file())
+        self.assertEqual((folder / "calls").read_text().splitlines(), ["prompt", "prompt"])
+
+    @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
+    def test_acp_rejects_an_incomplete_page(self):
+        folder = self.start_acp()
+        (folder / "finish").write_text("invalid")
+        self.assertEqual(get(self.url + "t/a.md")[0], 202)
+        failure = self.wait_for_draft(lambda snapshot: snapshot["state"] == "failed")
+        self.assertIn("wiki format", failure["error"])
+        self.assertFalse((self.root / "t" / "a.md").exists())
+
+    @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
+    def test_acp_permission_requires_a_browser_decision(self):
+        folder = self.start_acp()
+        (folder / "permission").touch()
+        (folder / "finish").write_text("end_turn")
+        _, body = get(self.url + "t/a.md")
+        token = re.search(r'data-token="([^"]+)"', body)[1]
+        snapshot = self.wait_for_draft(lambda snapshot: snapshot["permissions"])
+        permission = snapshot["permissions"][0]
+        self.assertEqual(permission["title"], "Read fixture")
+        self.assertFalse((self.root / "t" / "a.md").exists())
+        with urllib.request.urlopen(urllib.request.Request(
+                self.url + "_permission", data=urllib.parse.urlencode(
+                    {"token": token, "topic": "t", "page": "a",
+                     "request": permission["id"], "option": "once"}).encode())) as response:
+            self.assertEqual(response.status, 200)
+        self.wait_for_draft(lambda snapshot: snapshot["state"] == "ready")
+
+    def test_acp_publish_preserves_an_existing_page(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder).resolve() / "a.md"
+            target.write_text("# Published elsewhere\n")
+            publish(target, "# A\n\n## Answer\nThis is the answer.")
+            self.assertEqual(target.read_text(), "# Published elsewhere\n")
 
     def codex_env(self, exit_code=0):
         directory = tempfile.TemporaryDirectory()

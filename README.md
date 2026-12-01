@@ -90,6 +90,33 @@ Invoke `/lazy-wiki`. No monitor; start the server as in SKILL.md (Other hosts). 
 
 Keep `"hooks": {}` in `.cursor-plugin/plugin.json` so Cursor does not load Claude's hooks. Do not add a root `plugin.json` (Codex would take that over `.codex-plugin/`).
 
+## Open a wiki without the original chat
+
+Install the optional Python SDK in a virtual environment. From the repository the wiki documents, run these commands with the path to your lazy-wiki checkout.
+
+```bash
+python3 -m pip install 'agent-client-protocol>=1,<2'
+python3 /path/to/lazy-wiki/skills/lazy-wiki/scripts/lazy_wiki.py --acp omp --topic my-topic
+```
+
+Select an installed agent or adapter for `--acp`.
+
+| Value | Command on PATH |
+| --- | --- |
+| `pi` | [`pi-acp`](https://zed.dev/acp/agent/pi) |
+| `omp` | [`omp acp`](https://upd.dev/can1357/oh-my-pi/src/branch/main/docs/cli-reference.md) |
+| `claude` | [`claude-agent-acp`](https://github.com/agentclientprotocol/claude-agent-acp) |
+| `codex` | [`codex-acp`](https://github.com/agentclientprotocol/codex-acp) |
+| `cursor` | [`agent acp`](https://cursor.com/docs/cli/using) |
+
+Use `--acp-command 'command args'` if your adapter uses a different command. Use `--root` to open an existing wiki at a custom path.
+
+Open an unwritten link to start generation. The viewer shows the draft as text arrives. The server saves the page after the turn succeeds. If the adapter cannot stream Markdown, add `--acp-completion-only` to display the page after the agent writes it.
+
+If the agent requests tool access, review the request in the viewer. You can allow it once or deny it.
+
+When you launch from an existing agent, the plugin sends requests to that session. Pi and Omp can preview partial Markdown writes when their provider exposes them. The viewer displays the saved page when a preview is unavailable. This mode uses the Python standard library.
+
 ## Test
 
 `python3 skills/lazy-wiki/scripts/test_lazy_wiki.py`

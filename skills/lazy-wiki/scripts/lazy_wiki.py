@@ -2,22 +2,26 @@
 """lazy-wiki: serve agent-written markdown pages; ask the agent to write linked pages that don't exist yet."""
 
 import argparse
+import asyncio
 import html
 import json
 import os
 import re
 import secrets
+import shlex
 import signal
 import shutil
 import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import Future
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs
 
 import agent
+from acp_writer import COMMANDS, DRAFT_LIMIT, Writer
 from agent import log, notify, open_viewer, wake_mode
 from pages import NAME, add_dig_deeper, is_stub, lint, link_selection, new_page_name, page_tree
 
@@ -26,6 +30,11 @@ REWAKE_S = 300  # re-send a request if the page still doesn't exist after this l
 ROOT = Path()
 URL = ""
 pending: dict[str, float] = {}
+drafts: dict[str, str] = {}
+failures: dict[str, str] = {}
+permissions = {}
+writer = None
+stream_stdin = False
 lock = threading.Lock()
 
 WEB = Path(__file__).with_name("web")
@@ -45,6 +54,59 @@ LIVE = f'<script>\n{(WEB / "live.js").read_text()}</script>'
 # Ask box, "Create page" on text selection, and the limit banner's Fix button; all post to /_act.
 ACTIONS = (WEB / "actions.html").read_text()
 MARKED = Path(__file__).with_name("marked.min.js").read_text()
+DRAFT = (WEB / "draft.js").read_text()
+
+
+def start_generation(path, instruction=""):
+    key = str(path)
+    with lock:
+        if key in pending or key in failures or path.exists():
+            return
+        pending[key] = time.time()
+        drafts[key] = ""
+
+    def update(markdown):
+        with lock:
+            if key in pending:
+                drafts[key] = markdown
+
+    def done(error):
+        with lock:
+            pending.pop(key, None)
+            drafts.pop(key, None)
+            if error and not path.is_file():
+                failures[key] = error
+
+    async def permission(title, details, options):
+        request = secrets.token_urlsafe(12)
+        decision = Future()
+        with lock:
+            permissions.setdefault(key, {})[request] = (title, details, options, decision)
+        try:
+            return await asyncio.wrap_future(decision)
+        finally:
+            with lock:
+                del permissions[key][request]
+                if not permissions[key]:
+                    del permissions[key]
+
+    writer.submit(path, instruction, update, done, permission)
+
+
+def read_live_drafts():
+    """Receive write-tool previews from the extension that owns this server."""
+    with open(sys.stdin.fileno(), "rb", closefd=False) as pipe:
+        for line in pipe:
+            try:
+                payload = json.loads(line)
+                key, markdown = payload["path"], payload["draft"]
+                if not isinstance(key, str) or not isinstance(markdown, str) or len(markdown) > DRAFT_LIMIT:
+                    continue
+            except (ValueError, KeyError, TypeError):
+                continue
+            with lock:
+                if key in pending:
+                    drafts[key] = markdown
 
 
 def generating(topic_dir):
@@ -97,6 +159,30 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(403, doc("forbidden", "Forbidden."))
         if self.path == "/_act":
             return self.act(form)
+        if self.path == "/_permission" and writer:
+            topic, page = form.get("topic", ""), form.get("page", "")
+            if not (NAME.fullmatch(topic) and NAME.fullmatch(page)):
+                return self.not_found()
+            key = str(ROOT / topic / f"{page}.md")
+            option = form.get("option")
+            with lock:
+                request = permissions.get(key, {}).get(form.get("request"))
+                if not request or (option is not None and option not in request[2]):
+                    return self.reply(409, "Permission request expired.")
+                if request[3].done() or not request[3].set_running_or_notify_cancel():
+                    return self.reply(409, "Permission request expired.")
+                request[3].set_result(option)
+            return self.reply(200, "")
+        if self.path == "/_retry" and writer:
+            topic, page = form.get("topic", ""), form.get("page", "")
+            if not (NAME.fullmatch(topic) and NAME.fullmatch(page)):
+                return self.not_found()
+            path = ROOT / topic / f"{page}.md"
+            if not path.is_file() and not self.valid_stub(path):
+                return self.not_found()
+            with lock:
+                failures.pop(str(path), None)
+            return self.reply(303, "", [("Location", f"/{topic}/{page}.md")])
         if self.path != "/_stop":
             return self.not_found()
         log("stopped from the browser")
@@ -108,7 +194,8 @@ class Handler(BaseHTTPRequestHandler):
         topic, page, kind = form.get("topic", ""), form.get("page", ""), form.get("kind")
         text = " ".join(form.get("text", "").split())[:500]
         path = ROOT / topic / f"{page}.md"
-        if not (NAME.match(topic) and NAME.match(page) and path.is_file() and text and kind in ("ask", "explain", "change")):
+        if not (NAME.match(topic) and NAME.match(page) and path.resolve() == path
+                and path.is_file() and text and kind in ("ask", "explain", "change")):
             return self.reply(400, "bad request", ctype="text/plain")
         result = {}
         if kind == "change":
@@ -116,6 +203,9 @@ class Handler(BaseHTTPRequestHandler):
         else:
             msg, href = self.link_new_page(path, kind, text)
             result["go"] = f"/{topic}/{href}"
+            if writer:
+                start_generation(path.parent / href, f"{kind} from {path.name}: {text}")
+                return self.reply(200, json.dumps(result), ctype="application/json")
         notify(msg)
         if agent.MODE == "none":
             result.update(manual=True, msg=f"[lazy-wiki] {msg}")
@@ -134,8 +224,9 @@ class Handler(BaseHTTPRequestHandler):
             msg = f"generate {new} (question from {path.name}: {text})"
             md = add_dig_deeper(md, label, href)
         path.write_text(md)
-        with lock:
-            pending[str(new)] = time.time()  # so opening the new page doesn't send a second request
+        if not writer:
+            with lock:
+                pending[str(new)] = time.time()  # so opening the new page doesn't send a second request
         return msg, href
 
     def do_GET(self):
@@ -150,12 +241,53 @@ class Handler(BaseHTTPRequestHandler):
             return self.not_found()
         if len(parts) == 1 and not raw.endswith("/"):  # relative links need the trailing slash
             return self.reply(301, "", [("Location", f"/{topic}/")])
-        topic_dir, path = ROOT / topic, ROOT / topic / f"{page}.md"
+        path = ROOT / topic / f"{page}.md"
+        if query == "draft" and (writer or stream_stdin):
+            if not path.is_file() and not self.valid_stub(path):
+                return self.not_found()
+            return self.draft_status(path)
         if path.is_file():
             return self.get_page(topic, page, path, query)
-        if not topic_dir.is_dir() or not is_stub(topic_dir, page):
+        if not self.valid_stub(path):
             return self.not_found("Not found. Only pages linked from an existing page are generated.")
         self.get_stub(topic, page, path)
+
+    def valid_stub(self, path):
+        return (path.resolve() == path and path.parent.is_dir()
+                and is_stub(path.parent, path.stem))
+
+    def draft_status(self, path):
+        key = str(path)
+        with lock:
+            error = failures.get(key, "")
+            draft = drafts.get(key, "")
+            state = "ready" if path.is_file() else "failed" if error else "generating"
+            requests = [{"id": request, "title": title, "details": details, "options": options}
+                        for request, (title, details, options, decision) in permissions.get(key, {}).items()
+                        if not decision.done()]
+            resend = (stream_stdin and state == "generating" and key in pending
+                      and time.time() - pending[key] > REWAKE_S)
+            if resend:
+                pending[key] = time.time()
+        if resend:
+            notify(f"generate {path}")
+        self.reply(200, json.dumps({"state": state, "draft": draft, "error": error, "permissions": requests}),
+                   [("Cache-Control", "no-store")], ctype="application/json")
+
+    def draft_page(self, topic, page, path, copy=None):
+        retry = ""
+        if writer:
+            retry = (f'<form method="post" action="/_retry">'
+                     f'<input type="hidden" name="token" value="{TOKEN}">'
+                     f'<input type="hidden" name="topic" value="{topic}">'
+                     f'<input type="hidden" name="page" value="{page}">'
+                     '<button id="draft-retry" hidden>Retry</button></form>')
+        controls = (f'<p id="draft-status" role="status">Generating…</p>'
+                    f'<article id="draft-preview" hidden></article>{retry}'
+                    f'<div id="draft-permissions" data-token="{TOKEN}" data-topic="{topic}" data-page="{page}"></div>'
+                    f'<script type="module">{DRAFT}</script>')
+        self.reply(202, doc(f"Generating {page}", f"# {page}", markdown=True,
+                            nav=nav(path.parent, page), copy=copy) + controls)
 
     def get_topics(self, query):
         topics = sorted((d for d in ROOT.iterdir() if d.is_dir()), key=lambda d: -d.stat().st_mtime)
@@ -170,6 +302,8 @@ class Handler(BaseHTTPRequestHandler):
         topic_dir = path.parent
         with lock:
             pending.pop(str(path), None)
+            drafts.pop(str(path), None)
+            failures.pop(str(path), None)
         # Any page in the topic changing, or a new request, reloads open pages, so the tree stays current.
         mtime = f"{max(p.stat().st_mtime_ns for p in topic_dir.glob('*.md'))}-{len(generating(topic_dir))}"
         if query == "mtime":
@@ -180,6 +314,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def get_stub(self, topic, page, path):
         """A linked page that isn't written yet: request it from the agent (again after REWAKE_S) and show a waiting page."""
+        if writer:
+            start_generation(path)
+            return self.draft_page(topic, page, path)
         with lock:
             since = pending.get(str(path))
             send = since is None or time.time() - since > REWAKE_S
@@ -188,6 +325,8 @@ class Handler(BaseHTTPRequestHandler):
         if send:
             notify(f"generate {path}")
         request = f"[lazy-wiki] generate {path}"
+        if stream_stdin:
+            return self.draft_page(topic, page, path, copy=("Copy request", request))
         hint = (f"No agent connection: click Copy request and paste it into the agent chat:\n{request}" if agent.MODE == "none"
                 else f"Requested from the agent {int(time.time() - since)} s ago. "
                      f"Re-sent every {REWAKE_S // 60} min; if nothing comes, Copy request and paste it into the agent chat.")
@@ -257,11 +396,20 @@ def parse_args():
                     help="don't open a browser (also set by env LAZY_WIKI_NO_OPEN)")
     ap.add_argument("--notify-stdout", action="store_true",
                     help="print requests to stdout; only when the harness watches it (omp service notify)")
-    return ap.parse_args()
+    ap.add_argument("--stream-stdin", action="store_true", help=argparse.SUPPRESS)
+    acp = ap.add_mutually_exclusive_group()
+    acp.add_argument("--acp", choices=COMMANDS, help="start an ACP agent for missing wiki pages")
+    acp.add_argument("--acp-command", help="override the ACP launch command, with arguments")
+    ap.add_argument("--acp-completion-only", action="store_true",
+                    help="wait for the agent to write a staged page instead of streaming its reply")
+    args = ap.parse_args()
+    if args.acp_completion_only and not (args.acp or args.acp_command):
+        ap.error("--acp-completion-only requires --acp or --acp-command")
+    return args
 
 
 def main():
-    global ROOT, URL
+    global ROOT, URL, writer, stream_stdin
     args = parse_args()
     ROOT = args.root.expanduser().resolve()
     check_not_tracked(ROOT)
@@ -272,17 +420,38 @@ def main():
     if ROOT == default_root().resolve():  # only when not overridden
         migrate_local_docs()
     agent.MODE = wake_mode(args.notify_stdout)
+    stream_stdin = args.stream_stdin and args.notify_stdout
+    if args.acp or args.acp_command:
+        if args.notify_stdout:
+            sys.exit("lazy-wiki: choose either ACP or the existing agent connection")
+        try:
+            command = COMMANDS[args.acp] if args.acp else shlex.split(args.acp_command)
+            if not command or not shutil.which(command[0]):
+                raise ValueError(f"ACP command not found: {command[0] if command else '(empty)'}")
+            workspace = Path(json.loads(meta.read_text())["context-root"]).resolve(strict=True)
+            if not workspace.is_dir():
+                raise ValueError("the wiki workspace is not a directory")
+            writer = Writer(command, workspace, args.acp_completion_only)
+        except ImportError:
+            sys.exit("lazy-wiki: install the optional ACP SDK with python3 -m pip install 'agent-client-protocol>=1,<2'")
+        except (OSError, KeyError, TypeError, ValueError) as error:
+            sys.exit(f"lazy-wiki: {error}")
+        agent.MODE = "none"
+    if stream_stdin:
+        threading.Thread(target=read_live_drafts, daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     URL = f"http://127.0.0.1:{srv.server_port}/"
     pidfile = ROOT / "server.pid"
     write_pidfile(pidfile)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # run the cleanup below on kill
-    log(f"url {URL} root {ROOT} wake {agent.MODE} pid {os.getpid()}")
+    log(f"url {URL} root {ROOT} wake {'acp' if writer else agent.MODE} pid {os.getpid()}")
     if not args.no_open:
         open_viewer(URL + (f"{args.topic}/" if args.topic else ""))
     try:
         srv.serve_forever()
     finally:
+        if writer:
+            writer.close()
         if pidfile.is_file() and pidfile.read_text().startswith(f"{os.getpid()}\n"):  # another server may own it now
             pidfile.unlink()
 

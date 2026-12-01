@@ -36,10 +36,11 @@ export default function (pi: ExtensionAPI) {
 
 	const start = (ctx: ExtensionContext, topic?: string) => {
 		const { promise, resolve, reject } = Promise.withResolvers<string>();
-		const proc = spawn("python3", [SCRIPT, "--notify-stdout", ...(topic ? ["--topic", topic] : [])], {
+		const proc = spawn("python3", [SCRIPT, "--notify-stdout", "--stream-stdin", ...(topic ? ["--topic", topic] : [])], {
 			cwd: ctx.cwd,
-			stdio: ["ignore", "pipe", "pipe"],
+			stdio: ["pipe", "pipe", "pipe"],
 		});
+		proc.stdin?.on("error", () => {});
 		child = proc;
 		let url = "";
 		let sent = 0;
@@ -71,6 +72,23 @@ export default function (pi: ExtensionAPI) {
 		proc.on("exit", (code) => gone(`lazy_wiki.py exited (${code}): ${lastErr}`));
 		return promise;
 	};
+
+	let lastPreview: { path: string; draft: string } | undefined;
+	pi.on("message_update", (event, ctx) => {
+		const input = child?.stdin;
+		const update = event.assistantMessageEvent;
+		if (!input?.writable || input.writableNeedDrain || update.type !== "toolcall_delta") return;
+		const call = update.partial.content[update.contentIndex];
+		if (call?.type !== "toolCall" || call.name !== "write") return;
+		const { path, content } = call.arguments;
+		if (typeof path !== "string" || typeof content !== "string" || !path.endsWith(".md")) return;
+		const root = resolve(ctx.cwd, process.env.LAZY_WIKI_ROOT || defaultRoot(ctx.cwd));
+		const target = resolve(ctx.cwd, path.startsWith("~/") ? join(homedir(), path.slice(2)) : path);
+		if (!target.startsWith(root + "/") || !content || content.length > 128 * 1024) return;
+		if (lastPreview?.path === target && lastPreview.draft === content) return;
+		lastPreview = { path: target, draft: content };
+		input.write(JSON.stringify(lastPreview) + "\n");
+	});
 
 	pi.registerTool({
 		name: "lazy_wiki_start",
