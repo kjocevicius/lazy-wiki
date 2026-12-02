@@ -42,7 +42,7 @@ permissions = {}
 writer = None
 stream_stdin = False
 agent_name = ""
-AGENT_NAMES = {"pi": "Pi", "omp": "omp", "claude": "Claude Code", "codex": "Codex", "cursor": "Cursor"}
+AGENT_NAMES = {"pi": "Pi", "omp": "omp", "claude": "Claude Code", "codex": "Codex", "cursor": "Cursor", "opencode": "OpenCode"}
 lock = threading.Lock()
 
 WEB = Path(__file__).with_name("web")
@@ -263,6 +263,8 @@ class Handler(BaseHTTPRequestHandler):
         notify(msg)
         if agent.MODE == "none":
             result.update(manual=True, msg=f"[lazy-wiki] {msg}")
+        elif agent_name == "OpenCode" and kind == "change":
+            result["recovery"] = f"[lazy-wiki] {msg}"
         self.reply(200, json.dumps(result), ctype="application/json")
 
     def link_new_page(self, path, kind, text):

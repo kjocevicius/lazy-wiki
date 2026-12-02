@@ -16,6 +16,7 @@ COMMANDS = {
     "claude": ("claude-agent-acp",),
     "codex": ("codex-acp",),
     "cursor": ("agent", "acp"),
+    "opencode": ("opencode", "acp"),
 }
 TIMEOUT = 300
 DRAFT_LIMIT = 128 * 1024

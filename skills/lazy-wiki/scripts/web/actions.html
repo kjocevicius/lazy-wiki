@@ -3,6 +3,10 @@
 <button id="sel" type="button" aria-describedby="selection-help">Explain selected text</button>
 <span id="selection-help">Select up to 200 characters, or click Explain selected text to enter a passage.</span></form>
 <p id="ask-status" role="status" aria-live="polite"></p>
+<details id="recovery" hidden><summary>Recover submitted changes</summary>
+<p>Check the agent conversation before copying a request: OpenCode may still process it.</p>
+<textarea id="recovery-text" readonly aria-label="Submitted change requests"></textarea>
+<button id="recovery-clear" type="button">Clear requests</button></details>
 <script>
 async function act(kind, text) {
   if (busy) { status.textContent = "A request is already being submitted. Try again shortly."; return false; }
@@ -20,6 +24,7 @@ async function act(kind, text) {
       status.textContent = "Manual handoff required: paste the request into your agent chat.";
       return false;
     }
+    if (j.recovery) saveRecovery(j.recovery);
     status.textContent = "Request submitted.";
     if (j.go) location.href = j.go;
     return true;
@@ -33,6 +38,21 @@ async function act(kind, text) {
   }
 }
 const ask = document.getElementById("ask"), sel = document.getElementById("sel"), status = document.getElementById("ask-status");
+const recovery = document.getElementById("recovery"), recoveryText = document.getElementById("recovery-text");
+const recoveryKey = "lazy-wiki-recovery:" + location.pathname;
+function showRecovery() {
+  const saved = JSON.parse(sessionStorage.getItem(recoveryKey) || "[]");
+  recoveryText.value = saved.join("\n\n");
+  recovery.hidden = !saved.length;
+}
+function saveRecovery(message) {
+  const saved = JSON.parse(sessionStorage.getItem(recoveryKey) || "[]");
+  saved.push(message);
+  sessionStorage.setItem(recoveryKey, JSON.stringify(saved));
+  showRecovery();
+}
+document.getElementById("recovery-clear").addEventListener("click", () => { sessionStorage.removeItem(recoveryKey); showRecovery(); });
+showRecovery();
 let busy = false;
 ask.addEventListener("submit", async e => {
   e.preventDefault();

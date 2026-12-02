@@ -13,6 +13,7 @@ const copy = {addEventListener() {}};
 const close = {addEventListener() {}};
 const page = {hidden: true};
 const handoffStatus = {textContent: ""};
+const recovery = {hidden: true}, recoveryText = {value: ""}, recoveryClear = {addEventListener() {}};
 const events = {};
 const article = {contains: node => node === "article"};
 let selection = {toString: () => "chosen text", anchorNode: "article", focusNode: "article", rangeCount: 1};
@@ -22,7 +23,7 @@ const handlers = {};
 const form = {q: input, addEventListener: (event, fn) => handlers[event] = fn};
 const sel = {dataset: {}, addEventListener() {}};
 const document = {
-  getElementById: id => ({ask: form, sel, "ask-status": status, handoff, "handoff-request": request, "handoff-copy": copy, "handoff-close": close, "handoff-page": page, "handoff-status": handoffStatus})[id],
+  getElementById: id => ({ask: form, sel, "ask-status": status, handoff, "handoff-request": request, "handoff-copy": copy, "handoff-close": close, "handoff-page": page, "handoff-status": handoffStatus, recovery, "recovery-text": recoveryText, "recovery-clear": recoveryClear})[id],
   addEventListener: (event, fn) => events[event] = fn, querySelectorAll: () => [], querySelector: selector => selector === "article" ? article : input,
 };
 let response;
@@ -47,6 +48,12 @@ async function submit() {
   await submit();
   assert.equal(input.value, "", "successful requests clear the submitted question");
   assert.match(status.textContent, /submitted/i);
+  input.value = "A change";
+  response = {ok: true, json: async () => ({recovery: "[lazy-wiki] change page: A change"})};
+  await submit();
+  assert.equal(recovery.hidden, false);
+  assert.match(recoveryText.value, /A change/);
+  assert.match(sessionStorage.getItem("lazy-wiki-recovery:/t/"), /A change/);
   input.value = "A manual request";
   response = {ok: true, json: async () => ({manual: true, msg: "copy me", go: "/next"})};
   await submit();

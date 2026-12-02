@@ -1,0 +1,67 @@
+// OpenCode plugin: one wiki server per session, with browser requests queued to that session.
+import {spawn} from "node:child_process";
+import {createInterface} from "node:readline";
+import {fileURLToPath} from "node:url";
+import {z} from "zod";
+import {createQueue} from "./opencode-core.mjs";
+
+const script = fileURLToPath(new URL("../skills/lazy-wiki/scripts/lazy_wiki.py", import.meta.url));
+
+export default async function lazyWiki({client, directory}) {
+  const servers = new Map();
+  const queue = createQueue(client, directory, (id, error) => {
+    void client.app?.log({body: {service: "lazy-wiki", level: "error", message: `Request for ${id} is queued: ${error}`}});
+  });
+  function stop(id) {
+    const server = servers.get(id);
+    servers.delete(id);
+    queue.remove(id);
+    server?.child.kill();
+  }
+  function start(id, cwd, topic) {
+    const child = spawn("python3", [script, "--notify-stdout", "--agent", "opencode", ...(topic ? ["--topic", topic] : [])], {cwd, stdio: ["ignore", "pipe", "pipe"]});
+    let lastError = "";
+    const cleanup = () => {
+      if (servers.get(id)?.child === child) { servers.delete(id); queue.remove(id); }
+    };
+    const ready = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { cleanup(); child.kill(); reject(new Error("lazy-wiki server did not start")); }, 15000);
+      createInterface({input: child.stderr}).on("line", line => {
+        const match = /^lazy-wiki: url (\S+)/.exec(line);
+        if (match) { clearTimeout(timer); resolve(match[1]); }
+        else lastError = line;
+      });
+      child.once("error", error => { clearTimeout(timer); cleanup(); reject(error); });
+      child.once("exit", code => {
+        clearTimeout(timer);
+        cleanup();
+        reject(new Error(`lazy-wiki server exited (${code}): ${lastError}`));
+      });
+    });
+    createInterface({input: child.stdout}).on("line", line => {
+      if (servers.get(id)?.child === child && line.startsWith("LAZYWIKI ")) void queue.enqueue(id, line.slice(9)).catch(() => {});
+    });
+    return {child, ready};
+  }
+  return {
+    tool: {
+      lazy_wiki_start: {
+        description: "Start the lazy-wiki server for this session. Open its URL, choose a topic, and handle LAZYWIKI requests using the lazy-wiki skill.",
+        args: {topic: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/).optional().describe("Topic directory to open")},
+        async execute({topic}, context) {
+          const id = context.sessionID;
+          let server = servers.get(id);
+          if (!server) { server = start(id, context.directory || directory, topic); servers.set(id, server); }
+          const url = await server.ready;
+          return `lazy-wiki running: ${url}${topic ? `${topic}/` : ""}\nBrowser requests arrive in this session as LAZYWIKI messages.`;
+        },
+      },
+    },
+    async event({event}) {
+      if (event.type === "session.idle") await queue.idle(event.properties.sessionID);
+      if (event.type === "session.deleted") stop(event.properties.info.id);
+      if (event.type === "server.instance.disposed") { for (const id of servers.keys()) stop(id); queue.close(); }
+    },
+    async dispose() { for (const id of servers.keys()) stop(id); queue.close(); },
+  };
+}

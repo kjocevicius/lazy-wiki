@@ -15,9 +15,9 @@ opening an unwritten link requests a new page. If the toolbar says **Manual**,
 copy the displayed `[lazy-wiki] ...` request into the same agent conversation.
 The waiting page reloads after the agent writes it.
 
-For OpenCode or another host without a listed plugin, install the skill into that
-host and invoke it in a new session. The server may use the manual handoff above;
-keep the agent conversation available while browsing.
+For a host without a listed plugin, install the skill into that host and invoke it
+in a new session. The server may use the manual handoff above; keep the agent
+conversation available while browsing.
 
 ## Layout
 
@@ -121,6 +121,31 @@ Invoke `/lazy-wiki`. No monitor; start the server as in SKILL.md (Other hosts). 
 
 Keep `"hooks": {}` in `.cursor-plugin/plugin.json` so Cursor does not load Claude's hooks. Do not add a root `plugin.json` (Codex would take that over `.codex-plugin/`).
 
+### OpenCode
+
+OpenCode 1.x can use the skill with the native plugin. Keep a checkout of this
+repository on disk, install its JavaScript dependency with `npm install` in that
+checkout, and install/sync the skill to OpenCode with Skillshare as above. Add the
+plugin to `~/.config/opencode/opencode.json` (merge it into an existing `plugin`
+array if present):
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugin": ["file:///absolute/path/to/lazy-wiki/extensions/opencode.mjs"]
+}
+```
+
+Restart OpenCode, then ask it to use lazy-wiki. The plugin starts the wiki server
+for the originating session, opens the topic, and queues browser requests while
+that session is busy. Keep the checkout and its `node_modules` in place. A request
+accepted by OpenCode still depends on the agent completing its turn; if generation
+stalls, the waiting page offers a copyable request for manual recovery. Change
+instructions are available under **Recover submitted changes**; check the agent
+conversation before resubmitting because the original may still be queued.
+
+OpenCode 2.x uses a different plugin API and is not supported by this plugin.
+
 ## Open a wiki without the original chat
 
 Install the optional Python SDK in a virtual environment. From the repository the wiki documents, run these commands with the path to your lazy-wiki checkout.
@@ -139,6 +164,7 @@ Select an installed agent or adapter for `--acp`.
 | `claude` | [`claude-agent-acp`](https://github.com/agentclientprotocol/claude-agent-acp) |
 | `codex` | [`codex-acp`](https://github.com/agentclientprotocol/codex-acp) |
 | `cursor` | [`agent acp`](https://cursor.com/docs/cli/using) |
+| `opencode` | `opencode acp` |
 
 Use `--acp-command 'command args'` if your adapter uses a different command. Use `--root` to open an existing wiki at a custom path.
 
@@ -153,7 +179,8 @@ When you launch from an existing agent, the plugin sends requests to that sessio
 `python3 skills/lazy-wiki/scripts/test_lazy_wiki.py`
 
 If Node.js is installed, also run `node skills/lazy-wiki/scripts/test_actions.js`
-to check browser action feedback.
+to check browser action feedback, and `node --test skills/lazy-wiki/scripts/test_opencode.mjs`
+to check OpenCode request routing.
 
 `LAZY_WIKI_NO_OPEN=1` keeps the server from opening a browser.
 

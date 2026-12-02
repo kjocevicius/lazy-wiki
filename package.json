@@ -1,7 +1,8 @@
 {
   "name": "lazy-wiki",
-  "version": "0.8.12",
+  "version": "0.8.13",
   "private": true,
+  "dependencies": {"zod": "4.1.8"},
   "description": "Answer questions about a system as short BLUF pages; linked pages are written when opened in a browser.",
   "pi": {
     "extensions": ["./extensions/lazy-wiki.ts"],

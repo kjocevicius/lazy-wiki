@@ -18,6 +18,7 @@ button{background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6
 #ask{position:fixed;bottom:0;left:0;right:0;display:flex;flex-wrap:wrap;gap:6px;margin:0;padding:10px max(12px,calc(50vw - 430px));background:#0d1117;border-top:1px solid #30363d}
 #ask input{flex:1;background:#161b22;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:6px 10px}
 #ask-status:not(:empty){position:fixed;bottom:90px;right:12px;z-index:3;max-width:min(36em,90vw);margin:0;padding:6px 10px;background:#21262d;border:1px solid #30363d;border-radius:6px}
+#recovery:not([hidden]){position:fixed;top:8px;left:12px;z-index:3;max-width:min(36em,90vw);max-height:70vh;overflow:auto;padding:6px 10px;background:#21262d;border:1px solid #8b949e;border-radius:6px}#recovery textarea{width:100%;min-height:6em;box-sizing:border-box;background:#161b22;color:#e6edf3}
 #handoff:not([hidden]){position:fixed;top:8px;right:12px;z-index:4;width:min(36em,calc(100vw - 48px));max-height:calc(100vh - 42px);overflow:auto;padding:12px;background:#21262d;border:1px solid #8b949e;border-radius:6px}
 #handoff p{margin:4px 0}#handoff textarea{box-sizing:border-box;width:100%;min-height:5em;background:#161b22;color:#e6edf3}#handoff a{margin-left:8px}
 #handoff:not([hidden]) ~ #ask-status{display:none}

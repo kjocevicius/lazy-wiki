@@ -45,6 +45,22 @@ def server_url(process):
 
 
 class LazyWiki(unittest.TestCase):
+    def test_opencode_acp_is_available_by_name(self):
+        from acp_writer import COMMANDS
+        self.assertIn("opencode", COMMANDS)
+        self.assertEqual(COMMANDS["opencode"], ("opencode", "acp"))
+        self.assertEqual(lazy_wiki.AGENT_NAMES["opencode"], "OpenCode")
+
+    def test_opencode_change_exposes_request_for_recovery(self):
+        self.start("--notify-stdout", "--agent", "opencode")
+        body = get(self.url + "t/")[1]
+        token = re.search(r'"token": "([^\"]+)"', body)[1]
+        form = urllib.parse.urlencode({"token": token, "topic": "t", "page": "index", "kind": "change", "text": "Clarify the flow"}).encode()
+        with urllib.request.urlopen(urllib.request.Request(self.url + "_act", data=form)) as response:
+            result = json.load(response)
+        self.assertIn("recovery", result)
+        self.assertIn("Clarify the flow", result["recovery"])
+
     def start(self, *args, env=ENV, context_roots=None):
         self.root = Path(tempfile.mkdtemp())
         (self.root / "t").mkdir()
