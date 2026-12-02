@@ -62,6 +62,7 @@ class LazyWiki(unittest.TestCase):
         self.start()
         code, body = get(self.url + "t/")
         self.assertEqual(code, 200)
+        self.assertIn('name="viewport" content="width=device-width, initial-scale=1"', body)
         self.assertIn('title="Copy and paste requests into chat">Manual</span>', body)
         self.assertEqual(get(self.url + "_marked.js")[0], 200)  # pages render with it
         code, body = get(self.url + "t/a.md")

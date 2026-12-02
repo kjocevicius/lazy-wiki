@@ -16,11 +16,19 @@ button{background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6
 #ask{position:fixed;bottom:0;left:0;right:0;display:flex;gap:6px;margin:0;padding:10px max(12px,calc(50vw - 430px));background:#0d1117;border-top:1px solid #30363d}
 #ask input{flex:1;background:#161b22;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:6px 10px}
 #ask-status:not(:empty){position:fixed;bottom:54px;right:12px;z-index:3;max-width:min(36em,90vw);margin:0;padding:6px 10px;background:#21262d;border:1px solid #30363d;border-radius:6px}
-#handoff:not([hidden]){position:fixed;bottom:94px;right:12px;z-index:4;width:min(36em,calc(100vw - 48px));max-height:calc(100vh - 120px);overflow:auto;padding:12px;background:#21262d;border:1px solid #8b949e;border-radius:6px}
+#handoff:not([hidden]){position:fixed;top:8px;right:12px;z-index:4;width:min(36em,calc(100vw - 48px));max-height:calc(100vh - 42px);overflow:auto;padding:12px;background:#21262d;border:1px solid #8b949e;border-radius:6px}
 #handoff p{margin:4px 0}#handoff textarea{box-sizing:border-box;width:100%;min-height:5em;background:#161b22;color:#e6edf3}#handoff a{margin-left:8px}
+#handoff:not([hidden]) ~ #ask-status{display:none}
 #sel{position:absolute;z-index:9}
 #lint{background:#3b2e00;border:1px solid #9e6a03;border-radius:6px;padding:6px 10px;margin:8px 0}
 nav{font-size:13px;margin-top:24px;border-top:1px solid #30363d}nav ul{padding-left:1.2em}
 nav a[href$="#gen"]::after{content:"";display:inline-block;width:.7em;height:.7em;margin-left:.4em;border:2px solid #9198a1;border-top-color:transparent;border-radius:50%;animation:spin 1s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 @media(min-width:1360px){nav{position:fixed;top:48px;left:16px;width:calc(50vw - 470px);max-width:320px;max-height:calc(100vh - 140px);overflow:auto;margin:0;border:0}}
+@media(max-width:600px){
+  body{padding:16px 16px 140px}
+  #ask{flex-wrap:wrap;padding:10px 12px}
+  #ask input{flex:1 0 100%;min-width:0;box-sizing:border-box}
+  #ask button{flex:1;min-height:36px}
+  #ask-status:not(:empty){bottom:100px}
+}
