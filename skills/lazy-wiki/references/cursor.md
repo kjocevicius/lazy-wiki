@@ -2,7 +2,7 @@
 
 The plugin bundles this skill. It does not start a monitor or inject follow-ups.
 Invoke `/lazy-wiki`. Start the server with the Other hosts command in SKILL.md and add `--agent cursor`.
-The original-chat mode is manual: copy `[lazy-wiki] <request>` from the browser into chat. Choose an ACP mode in the browser to use `agent acp` when available.
+Copy `[lazy-wiki] <request>` from the browser into chat. To use `agent acp`, launch a standalone server with `--acp cursor` (see SKILL.md §3).
 
 Install:
 

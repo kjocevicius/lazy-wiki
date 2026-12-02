@@ -28,7 +28,6 @@ DEPTH = "\n## Details\n1. Evidence.\n\n## Dig deeper\n1. [Why?](stub)\n2. [How?]
 
 SCRIPT = Path(__file__).with_name("lazy_wiki.py")
 ENV = {k: v for k, v in os.environ.items() if k not in ("OMPCODE", "HC_TERMINAL_ID", "CODEX_THREAD_ID", "CURSOR_AGENT", "CLAUDECODE", "OPENCODE")}
-ENV["LAZY_WIKI_ACP"] = "off"
 
 
 def get(url):
@@ -50,40 +49,14 @@ def server_url(process):
 
 
 class LazyWiki(unittest.TestCase):
-    @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
-    def test_agent_launch_defaults_to_original_chat_with_acp_available(self):
+    def test_agent_launch_uses_chat_even_with_an_adapter_on_path(self):
         with tempfile.TemporaryDirectory() as folder:
-            for name in ("pi-acp", "omp", "claude-agent-acp", "codex-acp", "agent", "opencode"):
-                (Path(folder) / name).symlink_to(sys.executable)
-            for host in ("pi", "omp", "claude", "codex", "cursor", "opencode"):
-                with self.subTest(host=host):
-                    p = self.start("--notify-stdout", "--agent", host, env={**ENV, "PATH": folder, "LAZY_WIKI_ACP": "auto"})
-                    self.assertEqual(json.loads(get(self.url + "_status")[1])["wake"], "stdout")
-                    self.assertIn('<option value="original" selected>', get(self.url)[1])
-                    p.kill()
-                    p.wait(timeout=5)
-
-    def test_missing_auto_adapter_keeps_host_transport(self):
-        with tempfile.TemporaryDirectory() as folder:
-            p = self.start("--notify-stdout", "--agent", "opencode", env={**ENV, "PATH": folder, "LAZY_WIKI_ACP": "auto"})
+            (Path(folder) / "opencode").symlink_to(sys.executable)
+            p = self.start("--notify-stdout", "--agent", "opencode", env={**ENV, "PATH": folder})
+            self.assertEqual(json.loads(get(self.url + "_status")[1])["wake"], "stdout")
             self.assertEqual(get(self.url + "t/a.md")[0], 202)
             p.terminate()
             self.assertIn("LAZYWIKI generate", p.communicate(timeout=5)[0])
-
-    @unittest.skipUnless(shutil.which("uv"), "uv is unavailable")
-    def test_custom_adapter_bootstraps_the_locked_sdk_without_changing_server_pid(self):
-        with tempfile.TemporaryDirectory() as folder:
-            env = {**ENV, "UV_OFFLINE": "1", "UV_PYTHON": sys.executable, "LAZY_WIKI_ACP": "auto",
-                   "LAZY_WIKI_ACP_COMMAND": shlex.quote(sys.executable)}
-            env.pop("_LAZY_WIKI_BOOTSTRAPPED", None)
-            p = subprocess.Popen([sys.executable, "-S", SCRIPT, "--root", folder, "--no-open"],
-                                 env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            try:
-                url = server_url(p)
-                self.assertEqual(json.loads(get(url + "_status")[1]), {"pid": p.pid, "wake": "acp"})
-            finally:
-                p.terminate()
-                p.communicate(timeout=10)
 
     def test_preflight_refuses_unignored_storage_before_creating_it(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -482,10 +455,10 @@ for line in sys.stdin:
                     process.terminate()
                     process.communicate(timeout=5)
 
-    def wait_for_draft(self, predicate):
+    def wait_for_draft(self, predicate, page="a"):
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
-            code, body = get(self.url + "t/a.md?draft")
+            code, body = get(self.url + f"t/{page}.md?draft")
             self.assertEqual(code, 200)
             snapshot = json.loads(body)
             if predicate(snapshot):
@@ -529,16 +502,12 @@ for line in sys.stdin:
         continue
     result = {}
     if request["method"] == "initialize":
-        result = {"protocolVersion": request["params"]["protocolVersion"],
-                  "agentCapabilities": {"sessionCapabilities": {"resume": {}}}}
+        result = {"protocolVersion": request["params"]["protocolVersion"]}
     elif request["method"] == "session/new":
         (folder / "cwd").write_text(request["params"]["cwd"])
         with (folder / "sessions").open("a") as log:
             log.write("new\n")
         result = {"sessionId": "test"}
-    elif request["method"] == "session/resume":
-        with (folder / "sessions").open("a") as log:
-            log.write("resume " + request["params"]["sessionId"] + "\n")
     elif request["method"] == "session/prompt":
         prompt = request["params"]["prompt"][0]["text"]
         with (folder / "calls").open("a") as log:
@@ -571,41 +540,20 @@ for line in sys.stdin:
         result = {"stopReason": "end_turn" if stop == "invalid" else stop}
     print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
 """)
-        self.start("--acp-command", shlex.join([sys.executable, str(script)]), "--follow-ups", "new", *args, context_roots=context_roots)
+        self.start("--acp-command", shlex.join([sys.executable, str(script)]), *args, context_roots=context_roots)
         return folder
 
     @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
-    def test_followups_keep_their_sessions_when_switching_modes(self):
-        folder = self.start_acp("--follow-ups", "reuse", "--session-id", "test")
+    def test_standalone_acp_keeps_one_session_for_followups(self):
+        folder = self.start_acp("--notify-stdout", "--agent", "opencode")
+        self.assertEqual(json.loads(get(self.url + "_status")[1])["wake"], "acp")
         (folder / "finish").write_text("end_turn")
-        (self.root / "t" / "index.md").write_text("# T\n[deeper](a.md) " + " ".join(
-            f"[Second question]({page}.md)" for page in "bcde") + "\n")
-        token = re.search(r'data-session-token="([^"]+)"', get(self.url)[1])[1]
-
-        def finish(page):
-            get(self.url + f"t/{page}.md")
-            for _ in range(100):
-                state = json.loads(get(self.url + f"t/{page}.md?draft")[1])
-                if state["state"] != "generating":
-                    break
-                time.sleep(0.05)
-            self.assertEqual(state["state"], "ready", state["error"])
-
-        finish("a")
-        finish("b")
-        self.assertEqual((folder / "sessions").read_text(), "resume test\n")
-        def switch(mode):
-            form = urllib.parse.urlencode({"token": token, "mode": mode}).encode()
-            with urllib.request.urlopen(urllib.request.Request(self.url + "_session", data=form)) as response:
-                self.assertEqual(response.status, 200)
-
-        switch("new")
-        finish("c")
-        finish("d")
-        self.assertEqual((folder / "sessions").read_text(), "resume test\nnew\n")
-        switch("reuse")
-        finish("e")
-        self.assertEqual((folder / "sessions").read_text(), "resume test\nnew\n")
+        (self.root / "t" / "index.md").write_text("# T\n[deeper](a.md) [Second question](b.md)\n")
+        for page in ("a", "b"):
+            self.assertEqual(get(self.url + f"t/{page}.md")[0], 202)
+            self.wait_for_draft(lambda snapshot: snapshot["state"] == "ready", page=page)
+        self.assertEqual((folder / "sessions").read_text(), "new\n")
+        self.assertEqual((folder / "calls").read_text(), "prompt\nprompt\n")
 
     @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
     def test_acp_change_page_keeps_saved_content_until_the_edit_finishes(self):

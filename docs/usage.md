@@ -2,32 +2,8 @@
 
 ## Browse from an agent session
 
-Choose where follow-ups go from the browser toolbar:
-
-- **Original chat** (default): your host receives follow-ups in the chat that
-  launched the wiki. If the toolbar says **Manual**, paste the displayed
-  `[lazy-wiki] ...` request into that chat.
-- **Reuse context**: ACP opens the original conversation and continues from its
-  history. The adapter must recognize the session ID and support loading or
-  resuming it. If the host did not pass an ID, the browser asks for one. The
-  original chat window may not show ACP turns live.
-- **New session**: ACP starts a separate conversation on the next request.
-  Subsequent requests stay in that conversation while the wiki server runs.
-
-In-progress ACP requests must finish before you switch modes.
-
-ACP options are available for Pi, omp, Claude Code, Codex, Cursor, and OpenCode,
-or a custom adapter. The server can load the locked SDK through
-[uv](https://docs.astral.sh/uv/getting-started/installation/) when needed.
-
-- `LAZY_WIKI_ACP=off`: hide ACP options and use the original chat.
-- `LAZY_WIKI_ACP=codex` (or any preset below): explicitly select an adapter, including from another host.
-- `LAZY_WIKI_ACP_COMMAND='my-agent acp'`: use any compatible stdio ACP adapter.
-- `LAZY_WIKI_SESSION_ID`: provide the original chat's adapter-recognized session ID.
-
-Set these variables before starting the host or wiki server. An explicitly
-selected adapter must be available. A failed ACP turn can be retried in the
-browser; it is not also sent to the originating chat.
+Follow-ups go to the chat that launched the wiki. If the toolbar says **Manual**,
+paste the displayed `[lazy-wiki] ...` request into that chat.
 
 ## Reopen without the original chat
 
@@ -37,7 +13,7 @@ and an adapter from the table below. From the repository the wiki documents, run
 
 ```bash
 uv run --locked --script \
-  /path/to/installed/lazy-wiki/scripts/acp_server.py --acp omp --follow-ups new --topic my-topic
+  /path/to/installed/lazy-wiki/scripts/acp_server.py --acp omp --topic my-topic
 ```
 
 In a checkout, the script is under `skills/lazy-wiki/scripts/`. The topic must
@@ -56,8 +32,10 @@ dependencies in an isolated environment; the first run may download them.
 Use `--acp-command 'command args'` to override the adapter command and `--root`
 to open a wiki stored at a custom path.
 
-Open an unwritten link to start generation. The viewer streams the draft and
-saves the page after the turn succeeds. If the adapter cannot stream Markdown,
+Open an unwritten link to start generation. Follow-ups within the same checkout
+share a standalone ACP conversation while the server runs. The viewer streams
+drafts, saves pages after successful turns, and lets you retry failed turns.
+If the adapter cannot stream Markdown,
 use `--acp-completion-only` to show the page once it's saved. If the agent asks
 for tool access, you can allow it once or deny it in the viewer.
 

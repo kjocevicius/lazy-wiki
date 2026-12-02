@@ -53,8 +53,7 @@ export function createQueue(client, directory, onError = () => {}) {
       const target = targetOf(message);
       if (target && [entry.inflight, ...entry.messages].some(existing => targetOf(existing) === target)) return;
       entry.messages.push(message);
-      if (entry.waiting) schedule(id, entry);
-      else await idle(id);
+      if (!entry.waiting) await idle(id);
     },
     idle(id) {
       const entry = sessions.get(id);

@@ -29,7 +29,7 @@ Write page text only to the draft, in one write call. Never echo or summarize it
 
 Script: `<this-skill>/scripts/lazy_wiki.py` (`<this-skill>` = this file's dir). Run from repo root after writing `index.md`; serves `<root>` on `127.0.0.1`, free port; one per session, all repo topics. Opens `<URL><topic>/` in a terminal-browser beside you (herdr: split of your own pane), else default browser.
 
-Standalone launch: `uv run --locked --script <this-skill>/scripts/acp_server.py --acp <agent> --follow-ups new --topic <topic>`.
+Standalone launch: `uv run --locked --script <this-skill>/scripts/acp_server.py --acp <agent> --topic <topic>`.
 
 Tool `lazy_wiki_start` available (pi/omp extension or OpenCode plugin): call it with the topic; original-chat follow-ups arrive as `LAZYWIKI <request>`. Claude Code: see `references/claude.md`. Cursor: see `references/cursor.md`. omp without the extension: see `references/omp.md`.
 
@@ -39,7 +39,7 @@ Other hosts:
 
 ```bash
 log=$(mktemp)
-nohup python3 <this-skill>/scripts/lazy_wiki.py --follow-ups original --topic <topic> >"$log" 2>&1 &
+nohup python3 <this-skill>/scripts/lazy_wiki.py --topic <topic> >"$log" 2>&1 &
 python3 <this-skill>/scripts/wiki_cli.py status <topic> --pid "$!" --wait 10
 ```
 

@@ -20,7 +20,7 @@ export default async function lazyWiki({client, directory}) {
   }
   function dispose() { for (const id of servers.keys()) stop(id); queue.close(); }
   function start(id, cwd, topic, turn) {
-    const child = spawn("python3", [script, "--notify-stdout", "--agent", "opencode", "--session-id", id, ...(topic ? ["--topic", topic] : [])], {cwd, stdio: ["ignore", "pipe", "pipe"]});
+    const child = spawn("python3", [script, "--notify-stdout", "--agent", "opencode", ...(topic ? ["--topic", topic] : [])], {cwd, stdio: ["ignore", "pipe", "pipe"]});
     let lastError = "";
     const cleanup = () => {
       if (servers.get(id)?.child === child) { servers.delete(id); queue.remove(id); }
@@ -28,8 +28,8 @@ export default async function lazyWiki({client, directory}) {
     const ready = new Promise((resolve, reject) => {
       const timer = setTimeout(() => { cleanup(); child.kill(); reject(new Error("lazy-wiki server did not start")); }, 15000);
       createInterface({input: child.stderr}).on("line", line => {
-        const match = /^lazy-wiki: url (\S+) .* wake (\S+) pid \d+$/.exec(line);
-        if (match) { clearTimeout(timer); resolve({url: match[1], wake: match[2]}); }
+        const match = /^lazy-wiki: url (\S+) .* wake stdout pid \d+$/.exec(line);
+        if (match) { clearTimeout(timer); resolve(match[1]); }
         else lastError = line;
       });
       child.once("error", error => { clearTimeout(timer); cleanup(); reject(error); });
@@ -47,7 +47,7 @@ export default async function lazyWiki({client, directory}) {
   return {
     tool: {
       lazy_wiki_start: {
-        description: "Start the lazy-wiki server. Follow-ups arrive in this chat by default; the browser can switch to ACP.",
+        description: "Start the lazy-wiki server. Follow-ups arrive in this chat.",
         args: {topic: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/).optional().describe("Topic directory to open")},
         async execute({topic}, context) {
           const id = context.sessionID;
@@ -59,8 +59,8 @@ export default async function lazyWiki({client, directory}) {
             server = start(id, context.directory || directory, topic, {agent: context.agent, model: {providerID: info.providerID, modelID: info.modelID}});
             servers.set(id, server);
           }
-          const {url, wake} = await server.ready;
-          return `lazy-wiki running: ${url}${topic ? `${topic}/` : ""}\n${wake === "acp" ? "Browser requests use ACP." : "Browser requests arrive in this session as LAZYWIKI messages."}`;
+          const url = await server.ready;
+          return `lazy-wiki running: ${url}${topic ? `${topic}/` : ""}\nBrowser requests arrive in this session as LAZYWIKI messages.`;
         },
       },
     },

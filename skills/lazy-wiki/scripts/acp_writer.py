@@ -107,8 +107,8 @@ class Writer:
         self.expired = set()
         self.turns = set()
 
-    def submit(self, request, update, done, permission, workspace, origin=None):
-        future = asyncio.run_coroutine_threadsafe(self.generate(request, update, permission, workspace, origin), self.loop)
+    def submit(self, request, update, done, permission, workspace):
+        future = asyncio.run_coroutine_threadsafe(self.generate(request, update, permission, workspace), self.loop)
 
         def finish(result):
             try:
@@ -122,7 +122,7 @@ class Writer:
 
         future.add_done_callback(finish)
 
-    async def generate(self, request, update, permission, workspace, origin):
+    async def generate(self, request, update, permission, workspace):
         task = asyncio.current_task()
         self.turns.add(task)
         try:
@@ -130,23 +130,21 @@ class Writer:
                 if request.path.exists() and request.kind != "change":
                     return
                 try:
-                    await asyncio.wait_for(self.write_page(request, update, permission, workspace, origin), TIMEOUT)
+                    await asyncio.wait_for(self.write_page(request, update, permission, workspace), TIMEOUT)
                 except TimeoutError:
-                    key = workspace, origin
-                    if session := self.sessions.pop(key, None):
-                        self.expired.add(key)
+                    if session := self.sessions.pop(workspace, None):
+                        self.expired.add(workspace)
                         await self.close_session(session)
                         raise RuntimeError("The ACP turn timed out. Restart the wiki to reconnect.") from None
                     raise RuntimeError("The ACP adapter timed out while opening the session.") from None
         finally:
             self.turns.discard(task)
 
-    async def connection(self, workspace, origin):
-        key = workspace, origin
-        if key in self.expired:
+    async def connection(self, workspace):
+        if workspace in self.expired:
             raise RuntimeError("The previous ACP turn timed out. Restart the wiki to reconnect.")
-        if key in self.sessions:
-            _, conn, client, process = self.sessions[key]
+        if workspace in self.sessions:
+            _, conn, client, process = self.sessions[workspace]
             if process.returncode is not None:
                 raise RuntimeError("The ACP session has closed. Restart the wiki to reconnect.")
             return conn, client
@@ -161,26 +159,11 @@ class Writer:
             initialized = await conn.initialize(protocol_version=self.protocol_version)
             if any(method.id == "cursor_login" for method in initialized.auth_methods or ()):
                 await conn.authenticate(method_id="cursor_login")
-            params = {"cwd": str(workspace), "mcp_servers": []}
-            if origin:
-                capabilities = initialized.agent_capabilities
-                lifecycle = capabilities.session_capabilities if capabilities else None
-                try:
-                    if lifecycle and lifecycle.resume is not None:
-                        await conn.resume_session(session_id=origin, **params)
-                    elif capabilities and capabilities.load_session:
-                        await conn.load_session(session_id=origin, **params)
-                    else:
-                        raise RuntimeError("The adapter does not support resuming or loading sessions.")
-                except Exception as error:
-                    raise RuntimeError(f"Could not reuse the original chat: {error}. Choose Original chat or New session.") from error
-                client.session_id = origin
-            else:
-                client.session_id = (await conn.new_session(**params)).session_id
-            self.sessions[key] = stack.pop_all(), conn, client, process
+            client.session_id = (await conn.new_session(cwd=str(workspace), mcp_servers=[])).session_id
+            self.sessions[workspace] = stack.pop_all(), conn, client, process
         return conn, client
 
-    async def write_page(self, request, update, permission, workspace, origin):
+    async def write_page(self, request, update, permission, workspace):
         commit = workspace_commit(workspace)
         original = request.path.read_bytes() if request.kind == "change" else None
         revision = hashlib.sha256(original).hexdigest() if original is not None else None
@@ -192,7 +175,7 @@ class Writer:
             else:
                 prompt += ("\n\nReturn only the complete Markdown page as plain assistant text, "
                            "starting with its # title. Leave the wiki files alone.")
-            conn, client = await self.connection(workspace, origin)
+            conn, client = await self.connection(workspace)
             client.begin_turn((lambda _: None) if self.completion_only else update, permission)
             try:
                 response = await conn.prompt(session_id=client.session_id, prompt=[self.text_block(text=prompt)])
@@ -224,13 +207,6 @@ class Writer:
                 except ProcessLookupError:
                     pass
 
-    async def clear_sessions(self):
-        async with self.active:
-            sessions = tuple(self.sessions.values())
-            self.sessions.clear()
-            self.expired.clear()
-            await asyncio.gather(*(self.close_session(session) for session in sessions), return_exceptions=True)
-
     def close(self):
         async def shutdown():
             # Cancel turns before closing their connections; leave SDK reader tasks alone.
@@ -238,7 +214,7 @@ class Writer:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-            await self.clear_sessions()
+            await asyncio.gather(*(self.close_session(session) for session in self.sessions.values()), return_exceptions=True)
 
         cleanup = asyncio.run_coroutine_threadsafe(shutdown(), self.loop)
         try:
