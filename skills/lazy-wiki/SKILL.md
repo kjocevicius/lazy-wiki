@@ -78,7 +78,7 @@ Stop: **Stop server** button, or `kill <pid>` (pid and URL in `<root>/server.pid
 
 ## 4. Handle requests
 
-Pages have **Ask**, **Change page**, **Create page** (selected text) and **Fix** (limits banner). Server adds the parent link itself, then sends one of:
+Pages have **Ask**, **Change page**, **Explain selected text** (select or enter text) and **Fix** (limits banner). Server adds the parent link itself, then sends one of:
 
 - `generate <path>`: user opened a stub; its link text in the parent is the question.
 - `generate <path> (question from <parent>: <q>)`: answer `<q>`.
