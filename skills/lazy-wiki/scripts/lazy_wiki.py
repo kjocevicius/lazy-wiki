@@ -60,6 +60,7 @@ RENDER = f'<script src="/_marked.js"></script><script type="module">\n{(WEB / "r
 LIVE = f'<script>\n{(WEB / "live.js").read_text()}</script>'
 # Ask box, "Create page" on text selection, and the limit banner's Fix button; all post to /_act.
 ACTIONS = (WEB / "actions.html").read_text()
+HANDOFF = (WEB / "handoff.html").read_text()
 MARKED = Path(__file__).with_name("marked.min.js").read_text()
 DRAFT = (WEB / "draft.js").read_text()
 
@@ -159,7 +160,8 @@ def topic_url(key, topic):
 def doc(title, body, refresh=False, markdown=False, mtime=None, copy=None, page=None, warnings=(), nav="", topics=False,
         store_key=""):
     """page: (topic, name) of a written page; adds the ask box, selection button and limit banner."""
-    meta = '<meta http-equiv="refresh" content="3">' if refresh else ""
+    meta = ('<noscript><meta http-equiv="refresh" content="3"></noscript>'
+            '<script>setInterval(() => { if (!sessionStorage.getItem("lazy-wiki-handoff")) location.reload(); }, 3000);</script>' if refresh else "")
     copy = COPY.format(label=copy[0], text=html.escape(copy[1])) if copy else ""
     extra = banner = ""
     if page or topics:
@@ -175,7 +177,7 @@ def doc(title, body, refresh=False, markdown=False, mtime=None, copy=None, page=
     context_label = f'<span id="context-root">Context root <code>{html.escape(str(context) if context else "Unavailable")}</code></span>'
     return (f'<!doctype html><meta charset="utf-8">{meta}<title>{html.escape(title)}</title>{STYLE}'
             f'<div id="bar">{context_label}{connection_indicator()}{copy}{STOP}</div>{banner}'
-            f'<pre id="md">{body}</pre>{f'<pre id="nav">{nav}</pre>' if nav else ""}{RENDER if markdown else ""}{LIVE.replace('__MTIME__', mtime) if mtime else ""}{extra}')
+            f'<pre id="md">{body}</pre>{f'<pre id="nav">{nav}</pre>' if nav else ""}{RENDER if markdown else ""}{LIVE.replace('__MTIME__', mtime) if mtime else ""}{HANDOFF}{extra}')
 
 
 def nav(topic_dir, page):

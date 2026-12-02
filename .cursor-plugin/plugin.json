@@ -1,6 +1,6 @@
 {
   "name": "lazy-wiki",
   "description": "Answer system questions as linked, on-demand wiki pages.",
-  "version": "0.8.6",
+  "version": "0.8.7",
   "hooks": {}
 }

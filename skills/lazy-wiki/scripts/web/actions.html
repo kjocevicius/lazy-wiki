@@ -5,7 +5,9 @@
 <script>
 async function act(kind, text) {
   if (busy) { status.textContent = "A request is already being submitted. Try again shortly."; return false; }
+  if (!handoff.hidden) { status.textContent = "Finish or close the current manual handoff first."; return false; }
   busy = true;
+  window.lwActionBusy = true;
   ask.q.readOnly = true;
   status.textContent = "Sending request…";
   try {
@@ -13,7 +15,7 @@ async function act(kind, text) {
     if (!r.ok) throw new Error(await r.text());
     const j = await r.json();
     if (j.manual) {
-      prompt("No agent connection. Copy this into the agent chat:", j.msg);
+      showHandoff({message: j.msg, text, page: location.pathname, go: j.go});
       status.textContent = "Manual handoff required: paste the request into your agent chat.";
       return false;
     }
@@ -25,6 +27,7 @@ async function act(kind, text) {
     return false;
   } finally {
     busy = false;
+    window.lwActionBusy = false;
     ask.q.readOnly = false;
   }
 }
