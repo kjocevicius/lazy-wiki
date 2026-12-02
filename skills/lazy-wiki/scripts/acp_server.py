@@ -8,7 +8,7 @@ import sys
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--print-python"]:
-        import acp
+        import acp  # noqa: F401 - verify ACP can be imported before reporting the interpreter.
 
         print(sys.executable)
     else:

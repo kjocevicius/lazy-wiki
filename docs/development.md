@@ -1,6 +1,6 @@
 # Develop lazy-wiki
 
-## Setup and tests
+## Setup, linting, and tests
 
 Install [mise](https://mise.jdx.dev/getting-started.html), then run from the checkout:
 
@@ -8,6 +8,7 @@ Install [mise](https://mise.jdx.dev/getting-started.html), then run from the che
 mise trust
 mise install
 mise run setup
+mise run lint
 mise run test
 ```
 
@@ -17,6 +18,11 @@ mise run test
 dependency. `mise run test` runs the Python suite with ACP enabled and the
 JavaScript suites. Use `mise exec -- <command>` for other commands that need the
 pinned tools.
+
+`mise run lint` checks Python with Ruff, JavaScript and TypeScript with Oxlint
+(excluding the vendored `marked.min.js`), and `install.sh` with ShellCheck.
+Run `mise run fix` to apply safe Ruff and Oxlint fixes, then rerun lint to check
+for findings that need manual changes.
 
 The server uses only the Python standard library when ACP is unavailable or
 disabled. The ACP runtime ships with its own uv script lock and can run without `.venv`. When

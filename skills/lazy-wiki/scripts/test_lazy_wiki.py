@@ -233,7 +233,8 @@ for line in sys.stdin:
                 self.assertEqual(get(url + "topic/detail.md")[0], 202)
                 for _ in range(160):
                     state = json.loads(get(url + "topic/detail.md?draft")[1])
-                    if state["state"] != "generating": break
+                    if state["state"] != "generating":
+                        break
                     time.sleep(0.05)
                 self.assertEqual(state["state"], "ready", state.get("error"))
                 self.assertEqual((root / "topic" / "detail.md").read_text(), "# Detail\n\n## Answer\nA page.\n" +
@@ -241,7 +242,8 @@ for line in sys.stdin:
                                  "\ncommit unavailable\n")
             finally:
                 process.terminate()
-                try: process.communicate(timeout=10)
+                try:
+                    process.communicate(timeout=10)
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.communicate()
@@ -366,8 +368,11 @@ for line in sys.stdin:
 
     def test_stop(self):
         p = self.start()
-        post = lambda token: urllib.request.urlopen(urllib.request.Request(
-            self.url + "_stop", data=f"token={token}".encode()))
+
+        def post(token):
+            return urllib.request.urlopen(urllib.request.Request(
+                self.url + "_stop", data=f"token={token}".encode()))
+
         with self.assertRaises(urllib.error.HTTPError) as e:  # other sites can't know the token
             post("guess")
         e.exception.close()
@@ -761,9 +766,12 @@ for line in sys.stdin:
         index.write_text("# T\n\n## Answer\nThe cache serves **stale** prompts.\n\n## Dig deeper\n\n1. [deeper](a.md)\n\ncommit abc\n")
         body = get(self.url + "t/")[1]
         token = re.search(r'"token": "([^"]+)"', body)[1]
-        act = lambda kind, text, tok=token: json.load(urllib.request.urlopen(urllib.request.Request(
-            self.url + "_act", data=urllib.parse.urlencode(
-                {"token": tok, "topic": "t", "page": "index", "kind": kind, "text": text}).encode())))
+
+        def act(kind, text, tok=token):
+            return json.load(urllib.request.urlopen(urllib.request.Request(
+                self.url + "_act", data=urllib.parse.urlencode(
+                    {"token": tok, "topic": "t", "page": "index", "kind": kind, "text": text}).encode())))
+
         r = act("explain", "The cache\n serves")  # selection spans a line break in the browser
         self.assertEqual(r["go"], "/t/1-the-cache-serves.md")
         self.assertIn('explain "The cache serves" as used in index.md', r["msg"])  # wake none: user pastes it
