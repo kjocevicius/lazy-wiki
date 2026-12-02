@@ -37,7 +37,9 @@ export default function (pi: ExtensionAPI) {
 	const start = (ctx: ExtensionContext, topic?: string) => {
 		const { promise, resolve, reject } = Promise.withResolvers<{url: string; wake: string}>();
 		const host = "setInterval" in ctx && typeof ctx.setInterval === "function" ? "omp" : "pi";
+		const sessionId = ctx.sessionManager?.getSessionId?.();
 		const proc = spawn("python3", [SCRIPT, "--notify-stdout", "--stream-stdin", "--agent", host,
+			...(sessionId ? ["--session-id", sessionId] : []),
 			...(topic ? ["--topic", topic] : [])], {
 			cwd: ctx.cwd,
 			stdio: ["pipe", "pipe", "pipe"],
@@ -98,7 +100,7 @@ export default function (pi: ExtensionAPI) {
 		label: "lazy-wiki",
 		description:
 			"Start the lazy-wiki page server for this session (once) and open it in a browser. Returns the page URL. " +
-			"Browser requests use ACP when available, otherwise they arrive as 'LAZYWIKI <request>' user messages.",
+			"Browser requests arrive in this chat by default. Choose an ACP session from the browser toolbar.",
 		promptSnippet: "Start the lazy-wiki page server and open a topic in the browser",
 		loadMode: "essential", // omp hides new extension tools behind tool search otherwise
 		parameters: {

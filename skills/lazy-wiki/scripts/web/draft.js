@@ -42,6 +42,10 @@ function showPermissions(permissions) {
 async function watch() {
   try {
     const response = await fetch(location.pathname + "?draft", {cache: "no-store"});
+    if (response.status === 409) {
+      status.textContent = await response.text();
+      return;
+    }
     if (!response.ok) throw new Error("Could not check the draft.");
     const {state, draft, error, permissions} = await response.json();
     if (state === "ready") {

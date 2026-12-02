@@ -51,14 +51,15 @@ def server_url(process):
 
 class LazyWiki(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
-    def test_agent_launch_prefers_its_adapter_for_each_supported_host(self):
+    def test_agent_launch_defaults_to_original_chat_with_acp_available(self):
         with tempfile.TemporaryDirectory() as folder:
             for name in ("pi-acp", "omp", "claude-agent-acp", "codex-acp", "agent", "opencode"):
                 (Path(folder) / name).symlink_to(sys.executable)
             for host in ("pi", "omp", "claude", "codex", "cursor", "opencode"):
                 with self.subTest(host=host):
                     p = self.start("--notify-stdout", "--agent", host, env={**ENV, "PATH": folder, "LAZY_WIKI_ACP": "auto"})
-                    self.assertEqual(json.loads(get(self.url + "_status")[1])["wake"], "acp")
+                    self.assertEqual(json.loads(get(self.url + "_status")[1])["wake"], "stdout")
+                    self.assertIn('<option value="original" selected>', get(self.url)[1])
                     p.kill()
                     p.wait(timeout=5)
 
@@ -523,15 +524,21 @@ for line in sys.stdin:
         continue
     result = {}
     if request["method"] == "initialize":
-        result = {"protocolVersion": request["params"]["protocolVersion"]}
+        result = {"protocolVersion": request["params"]["protocolVersion"],
+                  "agentCapabilities": {"sessionCapabilities": {"resume": {}}}}
     elif request["method"] == "session/new":
         (folder / "cwd").write_text(request["params"]["cwd"])
+        with (folder / "sessions").open("a") as log:
+            log.write("new\n")
         result = {"sessionId": "test"}
+    elif request["method"] == "session/resume":
+        with (folder / "sessions").open("a") as log:
+            log.write("resume " + request["params"]["sessionId"] + "\n")
     elif request["method"] == "session/prompt":
         prompt = request["params"]["prompt"][0]["text"]
         with (folder / "calls").open("a") as log:
             log.write("prompt\n")
-        assert "Link text in index.md: deeper" in prompt or "Clarify the answer" in prompt
+        assert "Link text in index.md: deeper" in prompt or "Clarify the answer" in prompt or "Second question" in prompt
         if (folder / "permission").exists():
             params = {"sessionId": "test", "toolCall": {"toolCallId": "tool", "title": "Read fixture"},
                       "options": [{"optionId": "once", "kind": "allow_once", "name": "Allow once"}]}
@@ -559,8 +566,41 @@ for line in sys.stdin:
         result = {"stopReason": "end_turn" if stop == "invalid" else stop}
     print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
 """)
-        self.start("--acp-command", shlex.join([sys.executable, str(script)]), *args, context_roots=context_roots)
+        self.start("--acp-command", shlex.join([sys.executable, str(script)]), "--follow-ups", "new", *args, context_roots=context_roots)
         return folder
+
+    @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
+    def test_followups_keep_their_sessions_when_switching_modes(self):
+        folder = self.start_acp("--follow-ups", "reuse", "--session-id", "test")
+        (folder / "finish").write_text("end_turn")
+        (self.root / "t" / "index.md").write_text("# T\n[deeper](a.md) " + " ".join(
+            f"[Second question]({page}.md)" for page in "bcde") + "\n")
+        token = re.search(r'data-session-token="([^"]+)"', get(self.url)[1])[1]
+
+        def finish(page):
+            get(self.url + f"t/{page}.md")
+            for _ in range(100):
+                state = json.loads(get(self.url + f"t/{page}.md?draft")[1])
+                if state["state"] != "generating":
+                    break
+                time.sleep(0.05)
+            self.assertEqual(state["state"], "ready", state["error"])
+
+        finish("a")
+        finish("b")
+        self.assertEqual((folder / "sessions").read_text(), "resume test\n")
+        def switch(mode):
+            form = urllib.parse.urlencode({"token": token, "mode": mode}).encode()
+            with urllib.request.urlopen(urllib.request.Request(self.url + "_session", data=form)) as response:
+                self.assertEqual(response.status, 200)
+
+        switch("new")
+        finish("c")
+        finish("d")
+        self.assertEqual((folder / "sessions").read_text(), "resume test\nnew\n")
+        switch("reuse")
+        finish("e")
+        self.assertEqual((folder / "sessions").read_text(), "resume test\nnew\n")
 
     @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
     def test_acp_change_page_keeps_saved_content_until_the_edit_finishes(self):

@@ -42,8 +42,12 @@ drafts: dict[str, str] = {}
 failures: dict[str, tuple[str, PageRequest]] = {}
 permissions = {}
 writer = None
+follow_ups = "original"
+original_session = None
+acp_jobs = set()
 stream_stdin = False
 agent_name = ""
+adapter_name = ""
 AGENT_NAMES = {"pi": "Pi", "omp": "omp", "claude": "Claude Code", "codex": "Codex", "cursor": "Cursor", "opencode": "OpenCode"}
 lock = threading.Lock()
 
@@ -67,14 +71,23 @@ HANDOFF = (WEB / "handoff.html").read_text()
 MARKED = Path(__file__).with_name("marked.min.js").read_text()
 DRAFT = (WEB / "draft.js").read_text()
 SEARCH = (WEB / "search.js").read_text()
+SESSION = (WEB / "session.js").read_text()
+
+
+def using_acp():
+    return writer is not None and follow_ups != "original"
+
+
+def current_wake():
+    return "acp" if using_acp() else agent.MODE
 
 
 def wake_generation(path, request=None):
     """Send a chat request, or retry a pending one without losing its context."""
-    if writer:
-        return None
     key = str(path)
     with lock:
+        if key in acp_jobs or (using_acp() and key not in pending):
+            return pending.get(key) or (request, time.monotonic())
         now = time.monotonic()
         previous = pending.get(key)
         if previous:
@@ -92,6 +105,8 @@ def start_generation(request, store_key="", *, retry=False):
     path = request.path
     key = str(path)
     with lock:
+        if not using_acp():
+            return False
         if retry:
             if key not in failures:
                 return False
@@ -100,7 +115,9 @@ def start_generation(request, store_key="", *, retry=False):
             return False
         failures.pop(key, None)
         pending[key] = (request, time.monotonic())
+        acp_jobs.add(key)
         drafts[key] = ""
+        origin = original_session if follow_ups == "reuse" else None
 
     def update(markdown):
         with lock:
@@ -110,6 +127,7 @@ def start_generation(request, store_key="", *, retry=False):
     def done(error):
         with lock:
             pending.pop(key, None)
+            acp_jobs.discard(key)
             drafts.pop(key, None)
             if error and (request.kind == "change" or not path.is_file()):
                 failures[key] = (error, request)
@@ -131,7 +149,7 @@ def start_generation(request, store_key="", *, retry=False):
     if workspace is None:
         done("No context root is available.")
     else:
-        writer.submit(request, update, done, permission, workspace)
+        writer.submit(request, update, done, permission, workspace, origin)
     return True
 
 
@@ -147,7 +165,7 @@ def read_live_drafts():
             except (ValueError, KeyError, TypeError):
                 continue
             with lock:
-                if key in pending:
+                if key in pending and not using_acp():
                     drafts[key] = markdown
 
 
@@ -158,7 +176,7 @@ def generating(topic_dir):
 
 
 def connection_indicator():
-    if writer:
+    if using_acp():
         connection = "ACP"
         detail = "Completed pages" if writer.completion_only else "Draft streaming"
     else:
@@ -168,7 +186,8 @@ def connection_indicator():
             "hc": ("Herdr", "Follow-ups to the live session"),
             "none": ("Manual", "Copy and paste requests into chat"),
         }[agent.MODE]
-    label = f"{agent_name} - {connection}" if agent_name else connection
+    name = adapter_name if using_acp() else agent_name
+    label = f"{name} - {connection}" if name else connection
     return f'<span id="connection" title="{html.escape(detail)}">{html.escape(label)}</span>'
 
 
@@ -177,7 +196,23 @@ def store_info(key):
 
 
 def store_writable(key, roots):
-    return can_generate(roots, LAUNCH_WORKSPACE, related=bool(key), acp=bool(writer))
+    if follow_ups == "reuse" and active_context(roots) != LAUNCH_WORKSPACE:
+        return False
+    return can_generate(roots, LAUNCH_WORKSPACE, related=bool(key), acp=using_acp())
+
+
+def session_controls():
+    if writer is None:
+        return ""
+    options = []
+    for mode, label in (("original", "Original chat"), ("reuse", "Reuse context"), ("new", "New session")):
+        selected = " selected" if mode == follow_ups else ""
+        options.append(f'<option value="{mode}"{selected}>{label}</option>')
+    has_origin = "yes" if original_session else "no"
+    return (f'<span id="session-controls" data-session-token="{TOKEN}" data-has-origin="{has_origin}">'
+            f'<select id="follow-ups" aria-label="Where follow-ups go">{"".join(options)}</select>'
+            '<span id="session-status" role="status"></span></span>'
+            f'<script>{SESSION}</script>')
 
 
 def topic_url(key, topic):
@@ -203,7 +238,7 @@ def doc(title, body, refresh=False, markdown=False, mtime=None, copy=None, page=
     context = active_context(roots)
     context_label = f'<span id="context-root">Context root <code>{html.escape(str(context) if context else "Unavailable")}</code></span>'
     return (f'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">{meta}<title>{html.escape(title)}</title>{STYLE}'
-            f'<div id="bar">{context_label}{connection_indicator()}{copy}{STOP}</div>'
+            f'<div id="bar">{context_label}{connection_indicator()}{session_controls()}{copy}{STOP}</div>'
             f'<form id="search" action="/_search"><label for="search-q">Search saved pages</label> <input id="search-q" name="q" type="search" required> <button>Search</button></form><script>{SEARCH}</script>{banner}'
             f'{content if content is not None else f'<pre id="md" data-stubs="{html.escape(json.dumps(stubs or {}), quote=True)}">{body}</pre>'}{f'<pre id="nav">{nav}</pre>' if nav else ""}{RENDER if markdown else ""}{LIVE.replace('__MTIME__', mtime) if mtime else ""}{HANDOFF}{extra}')
 
@@ -240,9 +275,11 @@ class Handler(BaseHTTPRequestHandler):
         form = {k: v[0] for k, v in parse_qs(self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()).items()}
         if form.get("token") != TOKEN:
             return self.reply(403, doc("forbidden", "Forbidden."))
+        if self.path == "/_session":
+            return self.change_session(form.get("mode"), form.get("session_id", ""))
         if self.path == "/_act":
             return self.act(form)
-        if self.path == "/_permission" and writer:
+        if self.path == "/_permission" and using_acp():
             path = self.action_path(form)
             if path is None:
                 return self.not_found()
@@ -255,7 +292,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(409, "Permission request expired.")
                 request[3].set_result(option)
             return self.reply(200, "")
-        if self.path == "/_retry" and writer:
+        if self.path == "/_retry" and using_acp():
             path = self.action_path(form)
             if path is None or (not path.is_file() and not self.valid_stub(path)):
                 return self.not_found()
@@ -268,6 +305,30 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200, doc("stopped", "lazy-wiki server stopped. You can close this pane."))
         threading.Thread(target=self.server.shutdown).start()  # shutdown() blocks until serve_forever returns
 
+    def change_session(self, mode, session_id):
+        global follow_ups, original_session
+        if writer is None or mode not in ("original", "reuse", "new"):
+            return self.reply(400, "ACP session controls are unavailable.", ctype="text/plain")
+        session_id = session_id.strip()
+        if session_id and (len(session_id) > 512 or any(ord(char) < 32 for char in session_id)):
+            return self.reply(400, "Invalid original session ID.", ctype="text/plain")
+        with lock:
+            if acp_jobs:
+                error = (409, "Wait for the current ACP requests to finish.")
+            elif mode == "reuse" and not (session_id or original_session):
+                error = (400, "Enter the original session ID recognized by the ACP adapter.")
+            else:
+                error = None
+                if mode == "reuse" and session_id:
+                    original_session = session_id
+                if follow_ups == "original" and mode != "original" and agent.MODE == "none":
+                    pending.clear()  # No automatic delivery in Manual mode.
+                    drafts.clear()
+                follow_ups = mode
+        if error:
+            return self.reply(*error, ctype="text/plain")
+        return self.reply(200, "", ctype="text/plain")
+
     def act(self, form):
         """Ask box and selection: 'ask'/'explain' link a new page and request it; 'change' requests an edit."""
         kind = form.get("kind")
@@ -278,7 +339,7 @@ class Handler(BaseHTTPRequestHandler):
         result = {}
         if kind == "change":
             request = PageRequest(path, kind, text)
-            if writer:
+            if using_acp():
                 if not start_generation(request, form.get("store", "")):
                     return self.reply(409, "This page already has a pending edit", ctype="text/plain")
                 result["go"] = topic_url(form.get("store", ""), form["topic"]) + path.name + "?edit"
@@ -288,7 +349,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             request = self.link_new_page(path, kind, text)
             result["go"] = topic_url(form.get("store", ""), form["topic"]) + request.path.name
-            if writer:
+            if using_acp():
                 start_generation(request, form.get("store", ""))
                 return self.reply(200, json.dumps(result), ctype="application/json")
             wake_generation(request.path, request)
@@ -320,7 +381,7 @@ class Handler(BaseHTTPRequestHandler):
                 path = checked_page(ROOT, topic, "index")
                 if path is None or not path.is_file():
                     return self.not_found()
-            return self.reply(200, json.dumps({"pid": os.getpid(), "wake": "acp" if writer else agent.MODE}),
+            return self.reply(200, json.dumps({"pid": os.getpid(), "wake": current_wake()}),
                               [("Cache-Control", "no-store")], ctype="application/json")
         if raw == "/_marked.js":
             return self.reply(200, MARKED, [("Cache-Control", "max-age=86400")], ctype="text/javascript; charset=utf-8")
@@ -350,11 +411,13 @@ class Handler(BaseHTTPRequestHandler):
             if writable:
                 wake_generation(path)
             return self.reply(200, "ready" if path.is_file() else "waiting", [("Cache-Control", "no-store")], ctype="text/plain")
-        if query == "draft" and writable and (writer or stream_stdin):
+        if query == "draft":
+            if not writable or not (using_acp() or stream_stdin):
+                return self.reply(409, "Follow-up mode changed. Reopen this page to continue.", ctype="text/plain")
             if not path.is_file() and not self.valid_stub(path):
                 return self.not_found()
             return self.draft_status(path)
-        if query == "edit" and writable and writer and path.is_file():
+        if query == "edit" and writable and using_acp() and path.is_file():
             with lock:
                 editing = str(path) in pending or str(path) in failures
             if editing:
@@ -426,7 +489,7 @@ class Handler(BaseHTTPRequestHandler):
         with lock:
             error, _ = failures.get(key, ("", None))
             draft = drafts.get(key, "")
-            state = "failed" if error else "ready" if path.is_file() and not (writer and key in pending) else "generating"
+            state = "failed" if error else "ready" if path.is_file() and key not in acp_jobs else "generating"
             requests = [{"id": request, "title": title, "details": details, "options": options}
                         for request, (title, details, options, decision) in permissions.get(key, {}).items()
                         if not decision.done()]
@@ -437,7 +500,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def draft_page(self, topic, page, path, store_key, copy=None):
         retry = ""
-        if writer:
+        if using_acp():
             retry = (f'<form method="post" action="/_retry">'
                      f'<input type="hidden" name="token" value="{TOKEN}">'
                      f'<input type="hidden" name="topic" value="{topic}">'
@@ -475,8 +538,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def get_page(self, topic, page, path, query, store_key, writable):
         topic_dir = path.parent
-        if not writer:
-            with lock:
+        with lock:
+            if str(path) not in acp_jobs:
                 pending.pop(str(path), None)
                 drafts.pop(str(path), None)
         # Any page in the topic changing, or a new request, reloads open pages, so the tree stays current.
@@ -485,7 +548,7 @@ class Handler(BaseHTTPRequestHandler):
         md = path.read_text(errors="replace")
         with lock:
             stubs = {name: ("failed; retry" if str(topic_dir / f"{name}.md") in failures else
-                            "manual request" if not writer and agent.MODE == "none" else
+                             "manual request" if not using_acp() and agent.MODE == "none" else
                             "awaiting agent" if str(topic_dir / f"{name}.md") in pending else "generate page")
                      for name in links(md) if not (topic_dir / f"{name}.md").is_file()} if writable else {}
         state_version = hashlib.sha256(json.dumps(stubs, sort_keys=True).encode()).hexdigest()[:12]
@@ -498,10 +561,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def get_stub(self, topic, page, path, store_key):
         """A linked page that isn't written yet: request it from the agent (again after REWAKE_S) and show a waiting page."""
-        if writer:
+        with lock:
+            key = str(path)
+            native_pending = key in pending and key not in acp_jobs
+        if using_acp() and not native_pending:
             start_generation(PageRequest(path), store_key)
             return self.draft_page(topic, page, path, store_key)
-        request, since = wake_generation(path, PageRequest(path))
+        with lock:
+            failed = failures.get(str(path))
+        request, since = wake_generation(path, failed[1] if failed else PageRequest(path))
         request = f"[lazy-wiki] {request.message()}"
         if stream_stdin:
             return self.draft_page(topic, page, path, store_key, copy=("Copy request", request))
@@ -559,6 +627,8 @@ def parse_args():
                     help="print requests to stdout; only when the harness watches it (omp service notify)")
     ap.add_argument("--stream-stdin", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--agent", choices=AGENT_NAMES, help="identify the host or adapter in the toolbar")
+    ap.add_argument("--follow-ups", choices=("original", "reuse", "new"), help="initial follow-up mode")
+    ap.add_argument("--session-id", help="original chat ID as recognized by its ACP adapter")
     acp = ap.add_mutually_exclusive_group()
     acp.add_argument("--acp", choices=COMMANDS, help="start an ACP agent for missing wiki pages")
     acp.add_argument("--acp-command", help="override the ACP launch command, with arguments")
@@ -568,7 +638,7 @@ def parse_args():
 
 
 def main():
-    global ROOT, RELATED, CONTEXT_ROOTS, LAUNCH_WORKSPACE, URL, writer, stream_stdin, agent_name
+    global ROOT, RELATED, CONTEXT_ROOTS, LAUNCH_WORKSPACE, URL, writer, stream_stdin, agent_name, adapter_name, follow_ups, original_session
     args = parse_args()
     workspace = Path.cwd().resolve()
     LAUNCH_WORKSPACE = workspace
@@ -582,7 +652,8 @@ def main():
         sys.exit(f"lazy-wiki: {error}")
     if args.acp_completion_only and not writer:
         sys.exit("lazy-wiki: --acp-completion-only requires an ACP adapter")
-    agent_name = AGENT_NAMES.get(adapter or host, adapter)
+    agent_name = AGENT_NAMES.get(host, "")
+    adapter_name = AGENT_NAMES.get(adapter, adapter)
     ROOT = storage_root(workspace, args.root)
     try:
         CONTEXT_ROOTS = prepare_store(ROOT, workspace)
@@ -593,7 +664,14 @@ def main():
         migrate_local_docs()
     RELATED = related_stores(ROOT, workspace, default.parent)
     agent.MODE = wake_mode(args.notify_stdout)
-    stream_stdin = args.stream_stdin and args.notify_stdout and not writer
+    detected_session = os.environ.get("CODEX_THREAD_ID") if host == adapter == "codex" else None
+    original_session = os.environ.get("LAZY_WIKI_SESSION_ID") or args.session_id or detected_session
+    follow_ups = args.follow_ups or ("new" if writer and not host and agent.MODE == "none" else "original")
+    if follow_ups != "original" and not writer:
+        sys.exit("lazy-wiki: the selected follow-up mode requires an ACP adapter")
+    if follow_ups == "reuse" and not original_session:
+        sys.exit("lazy-wiki: reuse requires an original session ID")
+    stream_stdin = args.stream_stdin and args.notify_stdout
     if stream_stdin:
         threading.Thread(target=read_live_drafts, daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
@@ -601,17 +679,19 @@ def main():
     pidfile = ROOT / "server.pid"
     write_pidfile(pidfile)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # run the cleanup below on kill
-    log(f"url {URL} root {ROOT} wake {'acp' if writer else agent.MODE} pid {os.getpid()}")
+    log(f"url {URL} root {ROOT} wake {current_wake()} pid {os.getpid()}")
     if not args.no_open:
         open_viewer(URL + (f"{args.topic}/" if args.topic else ""))
     try:
         srv.serve_forever()
     finally:
-        if writer:
-            writer.close()
-        current, _ = read_pidfile(pidfile)
-        if current and current.pid == os.getpid():  # another server may own it now
-            pidfile.unlink(missing_ok=True)
+        try:
+            if writer:
+                writer.close()
+        finally:
+            current, _ = read_pidfile(pidfile)
+            if current and current.pid == os.getpid():  # another server may own it now
+                pidfile.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

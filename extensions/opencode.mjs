@@ -20,7 +20,7 @@ export default async function lazyWiki({client, directory}) {
   }
   function dispose() { for (const id of servers.keys()) stop(id); queue.close(); }
   function start(id, cwd, topic, turn) {
-    const child = spawn("python3", [script, "--notify-stdout", "--agent", "opencode", ...(topic ? ["--topic", topic] : [])], {cwd, stdio: ["ignore", "pipe", "pipe"]});
+    const child = spawn("python3", [script, "--notify-stdout", "--agent", "opencode", "--session-id", id, ...(topic ? ["--topic", topic] : [])], {cwd, stdio: ["ignore", "pipe", "pipe"]});
     let lastError = "";
     const cleanup = () => {
       if (servers.get(id)?.child === child) { servers.delete(id); queue.remove(id); }
@@ -47,7 +47,7 @@ export default async function lazyWiki({client, directory}) {
   return {
     tool: {
       lazy_wiki_start: {
-        description: "Start the lazy-wiki server. Browser requests use ACP when available, otherwise they arrive as LAZYWIKI follow-ups.",
+        description: "Start the lazy-wiki server. Follow-ups arrive in this chat by default; the browser can switch to ACP.",
         args: {topic: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/).optional().describe("Topic directory to open")},
         async execute({topic}, context) {
           const id = context.sessionID;
