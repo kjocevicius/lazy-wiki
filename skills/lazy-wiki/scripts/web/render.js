@@ -1,6 +1,14 @@
 marked.use({renderer: {html: ({text}) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;")}});
 const src = document.getElementById("md"), out = document.createElement("article");
 out.innerHTML = marked.parse(src.textContent);
+const stubs = JSON.parse(src.dataset.stubs || "{}");
+out.querySelectorAll("a[href]").forEach(link => {
+  const match = /^(?:\.\/)?([A-Za-z0-9][A-Za-z0-9_-]*)\.md$/.exec(link.getAttribute("href"));
+  if (match && Object.hasOwn(stubs, match[1])) {
+    link.dataset.state = stubs[match[1]];
+    link.setAttribute("aria-label", `${link.textContent} (${stubs[match[1]]})`);
+  }
+});
 src.replaceWith(out);
 const tree = document.getElementById("nav");  // page tree: sidebar on wide screens, below the page otherwise
 if (tree) { const nav = document.createElement("nav"); nav.innerHTML = marked.parse(tree.textContent); tree.replaceWith(nav); }

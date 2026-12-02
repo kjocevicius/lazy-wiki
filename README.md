@@ -1,132 +1,24 @@
 # lazy-wiki
 
-Answer a question about an existing system as a short BLUF page with “dig deeper” links; linked pages are written on demand when the user opens them in a browser. Use when the user says “lazy-wiki”, “/lazy-wiki”, “wiki this”, or asks for an explanation they can drill into. Also handles “[lazy-wiki] ...” and “LAZYWIKI ...” generate/change requests.
+Turn a question about a repository into a short answer in your browser. Open a
+**Dig deeper** link to read a saved page or ask your coding agent to write it on demand.
 
-## Layout
+## First wiki
 
-- `skills/lazy-wiki/` — skill instructions, references, and scripts
-- `extensions/lazy-wiki.ts` + `package.json` — pi/omp extension (tool `lazy_wiki_start`, `/lazy-wiki`)
-- `.claude-plugin/`, `monitors/` — Claude Code plugin
-- `.codex-plugin/` — Codex plugin; shares the Claude marketplace catalog
-- `.cursor-plugin/` — Cursor plugin (CLI: `agent`)
+1. Install lazy-wiki using the [guide for your agent](docs/install.md). The page
+   server needs Python 3.12 or later.
+2. Start a new agent session in the repository you want to explore and ask:
 
-## Install
+   > Use lazy-wiki to explain how this repository is organized.
 
-`skillshare install kjocevicius/lazy-wiki/skills/lazy-wiki -g` (SSH access is needed because this repo is private).
+3. Follow the **Dig deeper** links in the page the agent opens. If the toolbar
+   says **Manual**, copy the displayed `[lazy-wiki] ...` request into the same
+   chat. The waiting page reloads when the agent saves the answer.
 
-`./install.sh` installs or updates the plugin in every agent below that is on PATH. It installs from the remote repo, so push first.
+## Docs
 
-The pi, omp, Claude Code, Codex, and Cursor installs below include the skill.
-If you install a plugin, do not also sync lazy-wiki to that agent via skillshare.
-In Claude, the plugin skill is `/lazy-wiki:lazy-wiki`. Only that skill starts the monitor.
-
-### pi
-
-`pi install git:git@github.com:kjocevicius/lazy-wiki`
-
-Dev: `pi install ~/code/lazy-wiki`
-
-### omp
-
-`omp plugin install git:git@github.com:kjocevicius/lazy-wiki`
-
-Dev: add `extensions: [~/code/lazy-wiki]` to `~/.omp/agent/config.yml`.
-
-### Claude Code
-
-```bash
-claude plugin marketplace add git@github.com:kjocevicius/lazy-wiki
-claude plugin install lazy-wiki@lazy-wiki
-```
-
-Dev: `claude --plugin-dir ~/code/lazy-wiki`
-
-Bump `version` in `.claude-plugin/plugin.json` with every change: installs are cached per version (cache path `plugins/cache/lazy-wiki/lazy-wiki/<version>/`).
-
-### Codex
-
-```bash
-codex plugin marketplace add git@github.com:kjocevicius/lazy-wiki
-codex plugin add lazy-wiki@lazy-wiki
-```
-
-For local development, replace the Git URL with the local repository path in `marketplace add`.
-After installation, invoke `$lazy-wiki:lazy-wiki` in a new session.
-
-Codex runs the page server in a persistent foreground execution session and checks its URL before sharing it.
-The skill requires this startup check. Detached shell processes can stop when their launch command finishes.
-
-Use a CLI with `codex queue --resume` support (checked with 0.172.0).
-The server uses the inherited `CODEX_THREAD_ID` to deliver browser requests to the originating session.
-If delivery fails, copy the request from the browser into chat.
-
-Update with `codex plugin marketplace upgrade lazy-wiki`, then `codex plugin add lazy-wiki@lazy-wiki`.
-When changing shared files, bump the Claude, Codex, and Cursor plugin manifests to the same version.
-
-#### Server status and URL
-
-The plugin includes an optional status-line provider for Codex CLI:
-
-1. In `/experimental`, enable **Custom status line**.
-2. Restart the CLI and start a new conversation to connect the plugin's provider.
-3. In `/statusline`, select **Choose a status line provider**, then **lazy-wiki server**.
-
-The footer shows the model, context usage, and `wiki ● <URL>` while a server runs in the displayed workspace.
-The URL is clickable. The wiki indicator disappears when the server stops.
-This provider replaces the standard footer. Select the built-in provider in `/statusline` to restore it.
-The custom footer is an experimental Codex CLI feature; the desktop app does not use it.
-
-### Cursor
-
-```bash
-agent plugin marketplace add git@github.com:kjocevicius/lazy-wiki
-```
-
-Then `/plugin` in an `agent` session and install `lazy-wiki`. The CLI has no `plugin install`.
-
-Dev: `agent --plugin-dir ~/code/lazy-wiki`
-
-Invoke `/lazy-wiki`. No monitor; start the server as in SKILL.md (Other hosts). Browser requests are copy-paste (`[lazy-wiki] <request>`).
-
-Keep `"hooks": {}` in `.cursor-plugin/plugin.json` so Cursor does not load Claude's hooks. Do not add a root `plugin.json` (Codex would take that over `.codex-plugin/`).
-
-## Open a wiki without the original chat
-
-Install the optional Python SDK in a virtual environment. From the repository the wiki documents, run these commands with the path to your lazy-wiki checkout.
-
-```bash
-python3 -m pip install 'agent-client-protocol>=1,<2'
-python3 /path/to/lazy-wiki/skills/lazy-wiki/scripts/lazy_wiki.py --acp omp --topic my-topic
-```
-
-Select an installed agent or adapter for `--acp`.
-
-| Value | Command on PATH |
-| --- | --- |
-| `pi` | [`pi-acp`](https://zed.dev/acp/agent/pi) |
-| `omp` | [`omp acp`](https://upd.dev/can1357/oh-my-pi/src/branch/main/docs/cli-reference.md) |
-| `claude` | [`claude-agent-acp`](https://github.com/agentclientprotocol/claude-agent-acp) |
-| `codex` | [`codex-acp`](https://github.com/agentclientprotocol/codex-acp) |
-| `cursor` | [`agent acp`](https://cursor.com/docs/cli/using) |
-
-Use `--acp-command 'command args'` if your adapter uses a different command. Use `--root` to open an existing wiki at a custom path.
-
-Open an unwritten link to start generation. The viewer shows the draft as text arrives. The server saves the page after the turn succeeds. If the adapter cannot stream Markdown, add `--acp-completion-only` to display the page after the agent writes it.
-
-If the agent requests tool access, review the request in the viewer. You can allow it once or deny it.
-
-When you launch from an existing agent, the plugin sends requests to that session. Pi and Omp can preview partial Markdown writes when their provider exposes them. The viewer displays the saved page when a preview is unavailable. This mode uses the Python standard library.
-
-## Test
-
-`python3 skills/lazy-wiki/scripts/test_lazy_wiki.py`
-
-`LAZY_WIKI_NO_OPEN=1` keeps the server from opening a browser.
-
-## Config
-
-`LAZY_WIKI_ROOT` sets where pages live. The default is `~/.lazy-wiki/<cwd-with-dashes>`, one directory per repository or worktree. Relative paths start at the repository root.
-
-The server stores an ordered `context-roots` list in `metadata.json`. The original workspace comes first. For a linked worktree, the list also includes the main checkout. At startup, the server converts old metadata and discovers related wikis in the default storage directory.
-
-Open **Worktree wikis** from the main checkout to read saved pages. If the original worktree is gone, the wiki uses the first available context root, usually the main checkout. You can then generate pages from that checkout. The toolbar shows the active context path.
+- [Installation](docs/install.md) — Skillshare and plugins for pi, omp, Claude
+  Code, Codex, Cursor, and OpenCode.
+- [Using a wiki](docs/usage.md) — reopen a wiki without the original chat, set the
+  storage location, and browse worktree wikis.
+- [Development](docs/development.md) — local installs, tests, and plugin releases.

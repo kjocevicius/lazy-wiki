@@ -1,0 +1,45 @@
+<section id="handoff" hidden aria-labelledby="handoff-title">
+  <strong id="handoff-title">Manual agent handoff</strong>
+  <p>Copy this request into the same agent chat. The agent has not received it yet.</p>
+  <textarea id="handoff-request" readonly aria-label="Request to copy"></textarea>
+  <button id="handoff-copy" type="button">Copy request</button>
+  <button id="handoff-close" type="button">Done</button>
+  <a id="handoff-page" hidden>Open requested page</a>
+  <span id="handoff-status" role="status"></span>
+</section>
+<script>
+const handoff = document.getElementById("handoff"), request = document.getElementById("handoff-request");
+const handoffPage = document.getElementById("handoff-page"), handoffStatus = document.getElementById("handoff-status");
+let shownHandoff;
+function showHandoff(saved) {
+  shownHandoff = saved;
+  sessionStorage.setItem("lazy-wiki-handoff", JSON.stringify(saved));
+  request.value = saved.message;
+  handoffPage.hidden = !saved.go;
+  if (saved.go) handoffPage.href = saved.go;
+  handoff.hidden = false;
+}
+const savedHandoff = sessionStorage.getItem("lazy-wiki-handoff");
+if (savedHandoff) showHandoff(JSON.parse(savedHandoff));
+window.addEventListener("pageshow", () => {
+  const saved = sessionStorage.getItem("lazy-wiki-handoff");
+  if (saved) return showHandoff(JSON.parse(saved));
+  const input = document.querySelector("#ask input");
+  if (input && shownHandoff && shownHandoff.page === location.pathname && input.value.trim() === shownHandoff.text) input.value = "";
+  handoff.hidden = true;
+  handoffStatus.textContent = "";
+  shownHandoff = null;
+});
+document.getElementById("handoff-copy").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText(request.value); handoffStatus.textContent = "Copied. Paste into your agent chat."; }
+  catch { request.select(); handoffStatus.textContent = "Copy the selected request into your agent chat."; }
+});
+document.getElementById("handoff-close").addEventListener("click", () => {
+  const saved = JSON.parse(sessionStorage.getItem("lazy-wiki-handoff") || "null");
+  const input = document.querySelector("#ask input");
+  if (input && saved && saved.page === location.pathname && input.value.trim() === saved.text) input.value = "";
+  sessionStorage.removeItem("lazy-wiki-handoff");
+  handoff.hidden = true;
+  handoffStatus.textContent = "";
+});
+</script>

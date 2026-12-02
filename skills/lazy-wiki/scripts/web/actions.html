@@ -1,32 +1,78 @@
-<form id="ask"><input name="q" autocomplete="off" placeholder="Ask a follow-up, or describe a change to this page">
-<button name="kind" value="ask">Ask</button><button name="kind" value="change">Change page</button></form>
-<button id="sel" hidden>Create page</button>
+<form id="ask"><input name="q" aria-label="Question or page change" autocomplete="off" placeholder="Ask a follow-up, or describe a change to this page">
+<button name="kind" value="ask">Ask</button><button name="kind" value="change">Change page</button>
+<button id="sel" type="button" aria-describedby="selection-help">Explain selected text</button>
+<span id="selection-help">Select up to 200 characters, or click Explain selected text to enter a passage.</span></form>
+<p id="ask-status" role="status" aria-live="polite"></p>
+<details id="recovery" hidden><summary>Recover submitted changes</summary>
+<p>Check the agent conversation before copying a request: OpenCode may still process it.</p>
+<textarea id="recovery-text" readonly aria-label="Submitted change requests"></textarea>
+<button id="recovery-clear" type="button">Clear requests</button></details>
 <script>
 async function act(kind, text) {
-  const r = await fetch("/_act", {method: "POST", body: new URLSearchParams({...LW, kind, text})});
-  if (!r.ok) return alert(await r.text());
-  const j = await r.json();
-  if (j.manual) prompt("No agent connection. Copy this into the agent chat:", j.msg);
-  if (j.go) location.href = j.go;
-  else document.querySelector("#ask input").placeholder = "Requested: " + text;
+  if (busy) { status.textContent = "A request is already being submitted. Try again shortly."; return false; }
+  if (!handoff.hidden) { status.textContent = "Finish or close the current manual handoff first."; return false; }
+  busy = true;
+  window.lwActionBusy = true;
+  ask.q.readOnly = true;
+  status.textContent = "Sending request…";
+  try {
+    const r = await fetch("/_act", {method: "POST", body: new URLSearchParams({...LW, kind, text})});
+    if (!r.ok) throw new Error(await r.text());
+    const j = await r.json();
+    if (j.manual) {
+      showHandoff({message: j.msg, text, page: location.pathname, go: j.go});
+      status.textContent = "Manual handoff required: paste the request into your agent chat.";
+      return false;
+    }
+    if (j.recovery) saveRecovery(j.recovery);
+    status.textContent = "Request submitted.";
+    if (j.go) location.href = j.go;
+    return true;
+  } catch (error) {
+    status.textContent = `Could not send request: ${error.message}. Try again.`;
+    return false;
+  } finally {
+    busy = false;
+    window.lwActionBusy = false;
+    ask.q.readOnly = false;
+  }
 }
-const ask = document.getElementById("ask"), sel = document.getElementById("sel");
-ask.addEventListener("submit", e => {
+const ask = document.getElementById("ask"), sel = document.getElementById("sel"), status = document.getElementById("ask-status");
+const recovery = document.getElementById("recovery"), recoveryText = document.getElementById("recovery-text");
+const recoveryKey = "lazy-wiki-recovery:" + location.pathname;
+function showRecovery() {
+  const saved = JSON.parse(sessionStorage.getItem(recoveryKey) || "[]");
+  recoveryText.value = saved.join("\n\n");
+  recovery.hidden = !saved.length;
+}
+function saveRecovery(message) {
+  const saved = JSON.parse(sessionStorage.getItem(recoveryKey) || "[]");
+  saved.push(message);
+  sessionStorage.setItem(recoveryKey, JSON.stringify(saved));
+  showRecovery();
+}
+document.getElementById("recovery-clear").addEventListener("click", () => { sessionStorage.removeItem(recoveryKey); showRecovery(); });
+showRecovery();
+let busy = false;
+ask.addEventListener("submit", async e => {
   e.preventDefault();
   const q = ask.q.value.trim();
-  if (q) { act(e.submitter?.value || "ask", q); ask.q.value = ""; }
+  if (q && await act(e.submitter?.value || "ask", q) && ask.q.value.trim() === q) ask.q.value = "";
 });
-document.addEventListener("mouseup", e => {
-  if (e.target === sel) return;
+document.addEventListener("selectionchange", () => {
   const s = getSelection(), text = s.toString().trim();
+  if (!text) {
+    if (document.activeElement !== sel) sel.dataset.text = "";
+    return;
+  }
   const article = document.querySelector("article");
-  if (!text || text.length > 200 || !article?.contains(s.anchorNode)) return void (sel.hidden = true);
-  const r = s.getRangeAt(0).getBoundingClientRect();
-  Object.assign(sel.style, {left: `${r.left + scrollX}px`, top: `${r.bottom + scrollY + 4}px`});
-  sel.dataset.text = text;
-  sel.hidden = false;
+  sel.dataset.text = text.length <= 200 && article?.contains(s.anchorNode) && article.contains(s.focusNode) ? text : "";
 });
 sel.addEventListener("mousedown", e => e.preventDefault());  // keep the selection while clicking
-sel.addEventListener("click", () => { sel.hidden = true; act("explain", sel.dataset.text); });
+sel.addEventListener("click", () => {
+  let text = sel.dataset.text || prompt("Enter up to 200 characters from the page to explain:");
+  while (text?.trim().length > 200) text = prompt("Please shorten this to 200 characters:", text);
+  if (text?.trim()) act("explain", text.trim());
+});
 document.querySelectorAll(".fix").forEach(b => b.onclick = () => act("change", "fix page format: " + b.dataset.text));
 </script>

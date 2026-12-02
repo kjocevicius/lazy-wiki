@@ -52,7 +52,7 @@ export default function (pi: ExtensionAPI) {
 			ctx.ui.setWidget("lazy-wiki", widget(url, last));
 		};
 		createInterface({ input: proc.stderr! }).on("line", (line) => {
-			const m = /^lazy-wiki: url (\S+)/.exec(line);
+			const m = /^lazy-wiki: url (\S+) .* wake stdout pid \d+$/.exec(line);
 			if (!m) return void (lastErr = line);
 			url = m[1];
 			show();
@@ -85,7 +85,8 @@ export default function (pi: ExtensionAPI) {
 		const { path, content } = call.arguments;
 		if (typeof path !== "string" || typeof content !== "string" || !path.endsWith(".md")) return;
 		const root = resolve(ctx.cwd, process.env.LAZY_WIKI_ROOT || defaultRoot(ctx.cwd));
-		const target = resolve(ctx.cwd, path.startsWith("~/") ? join(homedir(), path.slice(2)) : path);
+		const target = resolve(ctx.cwd, path.startsWith("~/") ? join(homedir(), path.slice(2)) : path)
+			.replace(/\/\.([A-Za-z0-9][A-Za-z0-9_-]*)\.draft-[a-f0-9]{16}\.md$/, "/$1.md");
 		if (!target.startsWith(root + "/") || !content || content.length > 128 * 1024) return;
 		if (lastPreview?.path === target && lastPreview.draft === content) return;
 		lastPreview = { path: target, draft: content };
@@ -97,7 +98,7 @@ export default function (pi: ExtensionAPI) {
 		label: "lazy-wiki",
 		description:
 			"Start the lazy-wiki page server for this session (once) and open it in a browser. Returns the page URL. " +
-			"Browser requests then arrive as user messages 'LAZYWIKI <request>'; handle them as the lazy-wiki skill says.",
+			"Browser requests arrive in this chat.",
 		promptSnippet: "Start the lazy-wiki page server and open a topic in the browser",
 		loadMode: "essential", // omp hides new extension tools behind tool search otherwise
 		parameters: {
@@ -109,7 +110,7 @@ export default function (pi: ExtensionAPI) {
 			const page = params.topic ? `${url}${params.topic}/` : url;
 			return {
 				content: [{ type: "text", text: `lazy-wiki running: ${page}\nRequests arrive as 'LAZYWIKI <request>' user messages.` }],
-				details: { url: page },
+				details: { url: page, wake: "stdout" },
 			};
 		},
 	});

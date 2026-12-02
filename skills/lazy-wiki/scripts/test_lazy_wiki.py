@@ -6,10 +6,12 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import unittest
 import urllib.error
 import urllib.parse
@@ -20,10 +22,12 @@ from unittest.mock import patch
 import codex_status
 import agent
 import lazy_wiki
-from acp_writer import publish
+from pages import link_selection, publish
+
+DEPTH = "\n## Details\n1. Evidence.\n\n## Dig deeper\n1. [Why?](stub)\n2. [How?](stub)\n"
 
 SCRIPT = Path(__file__).with_name("lazy_wiki.py")
-ENV = {k: v for k, v in os.environ.items() if k not in ("OMPCODE", "HC_TERMINAL_ID", "CODEX_THREAD_ID", "CURSOR_AGENT")}
+ENV = {k: v for k, v in os.environ.items() if k not in ("OMPCODE", "HC_TERMINAL_ID", "CODEX_THREAD_ID", "CURSOR_AGENT", "CLAUDECODE", "OPENCODE")}
 
 
 def get(url):
@@ -45,13 +49,205 @@ def server_url(process):
 
 
 class LazyWiki(unittest.TestCase):
-    def start(self, *args, env=ENV, context_roots=None):
+    def test_agent_launch_uses_chat_even_with_an_adapter_on_path(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "opencode").symlink_to(sys.executable)
+            p = self.start("--notify-stdout", "--agent", "opencode", env={**ENV, "PATH": folder})
+            self.assertEqual(json.loads(get(self.url + "_status")[1])["wake"], "stdout")
+            self.assertEqual(get(self.url + "t/a.md")[0], 202)
+            p.terminate()
+            self.assertIn("LAZYWIKI generate", p.communicate(timeout=5)[0])
+
+    def test_preflight_refuses_unignored_storage_before_creating_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            subprocess.run(["git", "init", "-q", folder], check=True)
+            root = Path(folder) / "wiki"
+            result = subprocess.run([sys.executable, str(SCRIPT.with_name("wiki_cli.py")),
+                                     "--root", str(root), "prepare", "a-topic"],
+                                    cwd=folder, capture_output=True, text=True)
+            self.assertIn("not git-ignored", result.stderr)
+            self.assertFalse(root.exists())
+
+    def test_cli_resolves_a_linked_stub_to_its_question(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            command = [sys.executable, str(SCRIPT.with_name("wiki_cli.py")), "--root", folder]
+            def cli(*args, check=True):
+                return subprocess.run([*command, *args], cwd=root, capture_output=True, text=True, check=check)
+
+            cli("prepare", "topic")
+            topic = root / "topic"
+            (topic / "index.md").write_text("# A topic\n[Why?](1-why.md)\n")
+            request = json.loads(cli("resolve", f"[lazy-wiki] generate {topic / '1-why.md'}").stdout)
+            self.assertEqual(request["question"], "Why?")
+            self.assertEqual(request["parent"], str(topic / "index.md"))
+            self.assertNotEqual(cli("resolve", f"generate {topic / 'unlinked.md'}", check=False).returncode, 0)
+            self.assertEqual(json.loads(cli("list").stdout), [{"topic": "topic", "title": "A topic"}])
+
+    def test_cli_publishes_new_and_edited_drafts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            def cli(*args, check=True):
+                result = subprocess.run([sys.executable, str(SCRIPT.with_name("wiki_cli.py")), "--root", str(root / "wiki.md store"),
+                                         *args], cwd=root, capture_output=True, text=True, check=check)
+                return json.loads(result.stdout) if check else result
+
+            prepared = cli("prepare", "topic")
+            page, draft = Path(prepared["page"]), Path(prepared["draft"])
+            draft.write_text("# A topic\n\n## Answer\nOriginal answer.\n" + DEPTH)
+            self.assertTrue(cli("publish", page, draft, "--commit", prepared["commit"])["published"])
+            self.assertFalse(draft.exists())
+            request = f"change {page}: Clarify the answer."
+            edit = cli("resolve", "--edit", request)
+            edited = Path(edit["draft"])
+            page.write_text(page.read_text().replace("Original answer.", "A newer answer."))
+            edited.write_text(edited.read_text().replace("Original answer.", "Edited answer."))
+            stale = cli("publish", page, edited, "--revision", edit["revision"], check=False)
+            self.assertIn("changed while you were editing", stale.stderr)
+            self.assertIn("A newer answer.", page.read_text())
+            edit = cli("resolve", "--edit", request)
+            edited = Path(edit["draft"])
+            edited.write_text(edited.read_text().replace("A newer answer.", "Edited answer."))
+            self.assertTrue(cli("publish", page, edited, "--revision", edit["revision"])["published"])
+            self.assertIn("Edited answer.", page.read_text())
+
+    def test_publisher_stamps_commit_and_allocates_distinct_stub_names(self):
+        with tempfile.TemporaryDirectory() as folder:
+            topic = Path(folder).resolve()
+            (topic / "1-used.md").touch()
+            target = topic / "index.md"
+            publish(target, "# Title\n\n## Answer\nAn answer.\n\n## Details\n1. Evidence.\n\n"
+                            "## Dig deeper\n1. [Why?](stub)\n2. [Why?](stub)", commit="1234567")
+            self.assertIn("[Why?](2-why.md)\n2. [Why?](3-why.md)", target.read_text())
+            self.assertTrue(target.read_text().endswith("commit 1234567\n"))
+
+    def test_publisher_rejects_an_invalid_initial_page(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder).resolve() / "index.md"
+            with self.assertRaisesRegex(ValueError, "section order"):
+                publish(target, "# Title\n## Details\n1. Evidence.\n## Answer\nAn answer.\n"
+                                "## Dig deeper\n1. [Why?](stub)\n2. [How?](stub)")
+            self.assertFalse(target.exists())
+
+    def test_status_returns_the_ready_topic_url_and_wake_mode(self):
+        p = self.start("--notify-stdout")
+        result = subprocess.run([sys.executable, str(SCRIPT.with_name("wiki_cli.py")), "--root", str(self.root),
+                                 "status", "t", "--pid", str(p.pid)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["url"], self.url + "t/")
+        self.assertEqual(json.loads(result.stdout)["wake"], "stdout")
+
+    def test_resume_reports_pages_that_cite_changed_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            workspace = Path(folder)
+            root = workspace / "wiki"
+            def git(*args):
+                return subprocess.check_output(["git", "-C", workspace, *args], text=True).strip()
+
+            git("init", "-q")
+            (workspace / "source.py").write_text("old\n")
+            git("add", "source.py")
+            git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "start")
+            before = git("rev-parse", "--short", "HEAD")
+            (workspace / "source.py").write_text("new\n")
+            git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qam", "change")
+            topic = root / "topic"
+            topic.mkdir(parents=True)
+            (topic / "index.md").write_text(f"# Topic\nSee `source.py:1`.\n\ncommit {before}\n")
+            result = subprocess.run([sys.executable, str(SCRIPT.with_name("wiki_cli.py")), "--root", str(root),
+                                     "resume", "topic"], cwd=workspace, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["possibly_stale"], {"index.md": ["source.py"]})
+
+    @unittest.skipUnless((SCRIPT.parents[3] / "mise.toml").is_file(), "mise config not available in skill-only install")
+    def test_standalone_python_matches_managed_runtime(self):
+        entry = SCRIPT.with_name("acp_server.py")
+        metadata = entry.read_text().split("# /// script\n", 1)[1].split("# ///\n", 1)[0]
+        script = tomllib.loads("\n".join(line.removeprefix("# ") for line in metadata.splitlines()))
+        mise = tomllib.loads((SCRIPT.parents[3] / "mise.toml").read_text())
+        self.assertEqual(script["requires-python"], f'=={mise["tools"]["python"]}')
+
+    def test_missing_acp_sdk_explains_uv_entry_point(self):
+        with tempfile.TemporaryDirectory() as root:
+            result = subprocess.run([sys.executable, "-S", str(SCRIPT), "--root", root, "--no-open", "--acp-command", shlex.quote(sys.executable)], cwd=root, env={**ENV, "PATH": root}, capture_output=True, text=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("uv run --locked --script", result.stderr)
+            self.assertIn("acp_server.py", result.stderr)
+
+    @unittest.skipUnless(shutil.which("uv"), "uv is unavailable")
+    def test_installed_skill_can_start_acp_with_locked_uv_dependencies(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            skill = base / "installed-skill"
+            shutil.copytree(SCRIPT.parent.parent, skill, ignore=shutil.ignore_patterns("__pycache__"))
+            entry = skill / "scripts" / "acp_server.py"
+            self.assertTrue(entry.is_file(), "installed skill must include the uv ACP entry point")
+            root = base / "wiki"
+            (root / "topic").mkdir(parents=True)
+            (root / "topic" / "index.md").write_text("# Topic\n[detail](detail.md)\n")
+            adapter = base / "adapter.py"
+            adapter.write_text(f"DEPTH = {DEPTH!r}\n" + '''import json, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    if "id" not in request: continue
+    method = request["method"]
+    if method == "initialize": result = {"protocolVersion": request["params"]["protocolVersion"]}
+    elif method == "session/new": result = {"sessionId": "test"}
+    elif method == "session/prompt":
+        print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "test", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "# Detail\\n\\n## Answer\\nA page.\\n" + DEPTH}}}}), flush=True)
+        result = {"stopReason": "end_turn"}
+    else: result = {}
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+''')
+            env = {**ENV, "UV_OFFLINE": "1", "UV_PYTHON": sys.executable}
+            process = subprocess.Popen(["uv", "run", "--locked", "--script", str(entry), "--root", str(root), "--no-open", "--acp-command", shlex.join([sys.executable, str(adapter)])], cwd=base, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                url = server_url(process)
+                self.assertEqual(get(url + "topic/detail.md")[0], 202)
+                for _ in range(160):
+                    state = json.loads(get(url + "topic/detail.md?draft")[1])
+                    if state["state"] != "generating":
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(state["state"], "ready", state.get("error"))
+                self.assertEqual((root / "topic" / "detail.md").read_text(), "# Detail\n\n## Answer\nA page.\n" +
+                                 DEPTH.replace("[Why?](stub)", "[Why?](1-why.md)").replace("[How?](stub)", "[How?](2-how.md)") +
+                                 "\ncommit unavailable\n")
+            finally:
+                process.terminate()
+                try:
+                    process.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.communicate()
+
+    def test_opencode_acp_is_available_by_name(self):
+        from acp_writer import COMMANDS
+        self.assertIn("opencode", COMMANDS)
+        self.assertEqual(COMMANDS["opencode"], ("opencode", "acp"))
+        self.assertEqual(lazy_wiki.AGENT_NAMES["opencode"], "OpenCode")
+
+    def test_opencode_change_exposes_request_for_recovery(self):
+        self.start("--notify-stdout", "--agent", "opencode")
+        body = get(self.url + "t/")[1]
+        token = re.search(r'"token": "([^\"]+)"', body)[1]
+        form = urllib.parse.urlencode({"token": token, "topic": "t", "page": "index", "kind": "change", "text": "Clarify the flow"}).encode()
+        with urllib.request.urlopen(urllib.request.Request(self.url + "_act", data=form)) as response:
+            result = json.load(response)
+        self.assertIn("recovery", result)
+        self.assertIn("Clarify the flow", result["recovery"])
+
+    def start(self, *args, env=ENV, context_roots=None, immediate_rewake=False):
         self.root = Path(tempfile.mkdtemp())
         (self.root / "t").mkdir()
         (self.root / "t" / "index.md").write_text("# T\n[deeper](a.md) [ext](https://x.dev)\n")
         if context_roots:
             (self.root / "metadata.json").write_text(json.dumps({"context-roots": [str(root) for root in context_roots]}))
-        p = subprocess.Popen([sys.executable, SCRIPT, "--root", self.root, "--no-open", *args], env=env, text=True,
+        entry = [SCRIPT]
+        if immediate_rewake:
+            entry = ["-c", f"import sys; sys.path.insert(0, {str(SCRIPT.parent)!r}); "
+                     "import lazy_wiki; lazy_wiki.REWAKE_S = 0; lazy_wiki.main()"]
+        p = subprocess.Popen([sys.executable, *entry, "--root", self.root, "--no-open", *args], env=env, text=True,
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(p.communicate)  # runs after kill: reaps and closes pipes
         self.addCleanup(p.kill)
@@ -62,7 +258,9 @@ class LazyWiki(unittest.TestCase):
         self.start()
         code, body = get(self.url + "t/")
         self.assertEqual(code, 200)
+        self.assertIn('name="viewport" content="width=device-width, initial-scale=1"', body)
         self.assertIn('title="Copy and paste requests into chat">Manual</span>', body)
+        self.assertIn('data-stubs="{&quot;a&quot;: &quot;manual request&quot;}"', body)
         self.assertEqual(get(self.url + "_marked.js")[0], 200)  # pages render with it
         code, body = get(self.url + "t/a.md")
         self.assertEqual(code, 202)
@@ -74,6 +272,7 @@ class LazyWiki(unittest.TestCase):
         (self.root / "u").mkdir()
         self.assertNotEqual(get(self.url + "?mtime")[1], before)  # topic list reloads on a new topic
         (self.root / "t" / "a.md").write_text("# A <b>\n")
+        self.assertNotIn('&quot;a&quot;', re.search(r'data-stubs="([^"]*)"', get(self.url + "t/")[1])[1])
         code, body = get(self.url + "t/a")
         self.assertEqual(code, 200)
         self.assertIn("# A &lt;b&gt;", body)
@@ -92,10 +291,61 @@ class LazyWiki(unittest.TestCase):
         self.assertIn("    - [c](c.md#gen)\n", get(self.url + "t/a.md")[1])  # with a spinner on other pages
         self.assertNotEqual(get(self.url + "t/a.md?mtime")[1], before)  # open pages reload to show it
 
+    def test_waiting_page_can_check_completion_without_triggering_generation(self):
+        p = self.start("--notify-stdout")
+        self.assertEqual(get(self.url + "t/a.md?ready"), (200, "waiting"))
+        self.assertEqual(get(self.url + "t/missing.md?ready")[0], 404)
+        (self.root / "t" / "a.md").write_text("# Done\n")
+        self.assertEqual(get(self.url + "t/a.md?ready"), (200, "ready"))
+        p.terminate()
+        self.assertEqual(p.communicate(timeout=5)[0], "")
+
+    def test_polls_resend_the_original_explain_request(self):
+        p = self.start("--notify-stdout", "--stream-stdin", immediate_rewake=True)
+        body = get(self.url + "t/")[1]
+        token = re.search(r'"token": "([^"]+)"', body)[1]
+        form = urllib.parse.urlencode({"token": token, "topic": "t", "page": "index", "kind": "explain",
+                                       "text": 'a "quoted" phrase'}).encode()
+        with urllib.request.urlopen(urllib.request.Request(self.url + "_act", data=form)) as response:
+            route = json.load(response)["go"].lstrip("/")
+        self.assertEqual(get(self.url + route + "?ready"), (200, "waiting"))
+        self.assertEqual(get(self.url + route + "?draft")[0], 200)
+        p.terminate()
+        requests = p.communicate(timeout=5)[0].splitlines()
+        self.assertEqual(len(requests), 3)
+        self.assertIn('explain "a "quoted" phrase" as used in index.md', requests[0])
+        self.assertEqual(requests[1:], [requests[0], requests[0]])
+
+    def test_link_selection_skips_tilde_fences(self):
+        self.assertEqual(link_selection("~~~text\nphrase\n~~~\n\nphrase\n", "phrase", "1.md"),
+                         "~~~text\nphrase\n~~~\n\n[phrase](1.md)\n")
+
+    def test_search_saved_pages(self):
+        self.start()
+        (self.root / "t" / "a.md").write_text("# Findable **title**\nA unique **needle** here.\n`LAZY_WIKI_ROOT`\n")
+        (self.root / "t" / "_notes.md").write_text("# Private notes\nneedle\n")
+        code, body = get(self.url + "_search?q=needle")
+        self.assertEqual(code, 200)
+        self.assertIn("Findable title", body)
+        self.assertIn('/t/a.md', body)
+        self.assertNotIn("Private notes", body)
+        self.assertNotIn("_notes.md", body)
+        self.assertIn("Findable title", get(self.url + "_search?q=unique+needle")[1])
+        self.assertIn("Findable title", get(self.url + "_search?q=LAZY_WIKI_ROOT")[1])
+
+    def test_search_preserves_code_identifiers_and_matches_soft_line_breaks(self):
+        self.start()
+        (self.root / "t" / "a.md").write_text("# Use `foo_bar_baz`\nA unique\n**needle** here.\n")
+        self.assertIn("Use foo_bar_baz", get(self.url + "_search?q=foo_bar_baz")[1])
+        self.assertIn("Use foo_bar_baz", get(self.url + "_search?q=unique+needle")[1])
+
     def test_stop(self):
         p = self.start()
-        post = lambda token: urllib.request.urlopen(urllib.request.Request(
-            self.url + "_stop", data=f"token={token}".encode()))
+
+        def post(token):
+            return urllib.request.urlopen(urllib.request.Request(
+                self.url + "_stop", data=f"token={token}".encode()))
+
         with self.assertRaises(urllib.error.HTTPError) as e:  # other sites can't know the token
             post("guess")
         e.exception.close()
@@ -181,6 +431,9 @@ class LazyWiki(unittest.TestCase):
                     self.assertIn(f"Context root <code>{worktree}</code>", get(url + route)[1])
                     self.assertIn("# Worktree child", get(url + route + "child.md")[1])
                     self.assertEqual(get(url + route + "missing.md")[0], 404)
+                    resolve = [sys.executable, str(SCRIPT.with_name("wiki_cli.py")), "resolve", f"generate {topic / 'missing.md'}"]
+                    blocked = subprocess.run(resolve, cwd=main, env=env, capture_output=True, text=True)
+                    self.assertIn("Wiki is not writable", blocked.stderr)
                     self.assertEqual(json.loads(metadata.read_text()), {
                         "context-roots": [str(worktree), str(main)], "extra": True,
                     })
@@ -189,6 +442,8 @@ class LazyWiki(unittest.TestCase):
                     self.assertIn(f"Context root <code>{main}</code>", body)
                     token = re.search(r'"token": "([^"]+)"', body)[1]
                     self.assertEqual(get(url + route + "missing.md")[0], 202)
+                    allowed = subprocess.check_output(resolve, cwd=main, env=env, text=True)
+                    self.assertEqual(json.loads(allowed)["question"], "Missing")
                     request = urllib.request.Request(url + "_act", data=urllib.parse.urlencode({
                         "token": token, "store": store.name, "topic": "shared", "page": "index",
                         "kind": "ask", "text": "Why?",
@@ -200,10 +455,10 @@ class LazyWiki(unittest.TestCase):
                     process.terminate()
                     process.communicate(timeout=5)
 
-    def wait_for_draft(self, predicate):
+    def wait_for_draft(self, predicate, page="a"):
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
-            code, body = get(self.url + "t/a.md?draft")
+            code, body = get(self.url + f"t/{page}.md?draft")
             self.assertEqual(code, 200)
             snapshot = json.loads(body)
             if predicate(snapshot):
@@ -233,7 +488,7 @@ class LazyWiki(unittest.TestCase):
         self.addCleanup(agent_dir.cleanup)
         folder = Path(agent_dir.name)
         script = folder / "agent.py"
-        script.write_text(r"""
+        script.write_text(f"DEPTH = {DEPTH!r}\n" + r"""
 import json
 import re
 import sys
@@ -250,12 +505,14 @@ for line in sys.stdin:
         result = {"protocolVersion": request["params"]["protocolVersion"]}
     elif request["method"] == "session/new":
         (folder / "cwd").write_text(request["params"]["cwd"])
+        with (folder / "sessions").open("a") as log:
+            log.write("new\n")
         result = {"sessionId": "test"}
     elif request["method"] == "session/prompt":
         prompt = request["params"]["prompt"][0]["text"]
         with (folder / "calls").open("a") as log:
             log.write("prompt\n")
-        assert "Link text in index.md: deeper" in prompt
+        assert "Link text in index.md: deeper" in prompt or "Clarify the answer" in prompt or "Second question" in prompt
         if (folder / "permission").exists():
             params = {"sessionId": "test", "toolCall": {"toolCallId": "tool", "title": "Read fixture"},
                       "options": [{"optionId": "once", "kind": "allow_once", "name": "Allow once"}]}
@@ -275,7 +532,7 @@ for line in sys.stdin:
             time.sleep(0.01)
         stop = (folder / "finish").read_text()
         if stop == "end_turn":
-            page = "# A\n\n## Answer\nThis is the answer.\n"
+            page = "# A\n\n## Answer\nThis is the answer.\n" + DEPTH
             if staged:
                 Path(staged[1]).write_text(page)
             else:
@@ -285,6 +542,41 @@ for line in sys.stdin:
 """)
         self.start("--acp-command", shlex.join([sys.executable, str(script)]), *args, context_roots=context_roots)
         return folder
+
+    @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
+    def test_standalone_acp_keeps_one_session_for_followups(self):
+        folder = self.start_acp("--notify-stdout", "--agent", "opencode")
+        self.assertEqual(json.loads(get(self.url + "_status")[1])["wake"], "acp")
+        (folder / "finish").write_text("end_turn")
+        (self.root / "t" / "index.md").write_text("# T\n[deeper](a.md) [Second question](b.md)\n")
+        for page in ("a", "b"):
+            self.assertEqual(get(self.url + f"t/{page}.md")[0], 202)
+            self.wait_for_draft(lambda snapshot: snapshot["state"] == "ready", page=page)
+        self.assertEqual((folder / "sessions").read_text(), "new\n")
+        self.assertEqual((folder / "calls").read_text(), "prompt\nprompt\n")
+
+    @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
+    def test_acp_change_page_keeps_saved_content_until_the_edit_finishes(self):
+        folder = self.start_acp()
+        page = self.root / "t" / "index.md"
+        original = page.read_text()
+        token = re.search(r'"token": "([^"]+)"', get(self.url + "t/")[1])[1]
+        form = urllib.parse.urlencode({"token": token, "topic": "t", "page": "index", "kind": "change",
+                                       "text": "Clarify the answer"}).encode()
+        with urllib.request.urlopen(urllib.request.Request(self.url + "_act", data=form)) as response:
+            self.assertEqual(json.load(response)["go"], "/t/index.md?edit")
+        self.assertEqual(get(self.url + "t/index.md?edit")[0], 202)
+        self.assertEqual(json.loads(get(self.url + "t/index.md?draft")[1])["state"], "generating")
+        self.assertEqual(get(self.url + "t/")[0], 200)
+        self.assertEqual(page.read_text(), original)
+        (folder / "finish").write_text("end_turn")
+        for _ in range(100):
+            state = json.loads(get(self.url + "t/index.md?draft")[1])
+            if state["state"] != "generating":
+                break
+            time.sleep(0.05)
+        self.assertEqual(state["state"], "ready", state["error"])
+        self.assertIn("This is the answer.", page.read_text())
 
     @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
     def test_acp_streams_once_and_only_saves_after_success(self):
@@ -299,7 +591,9 @@ for line in sys.stdin:
         (folder / "finish").write_text("end_turn")
         self.wait_for_draft(lambda snapshot: snapshot["state"] == "ready")
         self.assertEqual((folder / "calls").read_text().splitlines(), ["prompt"])
-        self.assertEqual(target.read_text(), "# A\n\n## Answer\nThis is the answer.\n")
+        self.assertEqual(target.read_text(), "# A\n\n## Answer\nThis is the answer.\n" +
+                         DEPTH.replace("[Why?](stub)", "[Why?](1-why.md)").replace("[How?](stub)", "[How?](2-how.md)") +
+                         "\ncommit " + subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True))
 
     @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
     def test_acp_runs_in_the_first_available_context_root(self):
@@ -420,9 +714,12 @@ for line in sys.stdin:
         index.write_text("# T\n\n## Answer\nThe cache serves **stale** prompts.\n\n## Dig deeper\n\n1. [deeper](a.md)\n\ncommit abc\n")
         body = get(self.url + "t/")[1]
         token = re.search(r'"token": "([^"]+)"', body)[1]
-        act = lambda kind, text, tok=token: json.load(urllib.request.urlopen(urllib.request.Request(
-            self.url + "_act", data=urllib.parse.urlencode(
-                {"token": tok, "topic": "t", "page": "index", "kind": kind, "text": text}).encode())))
+
+        def act(kind, text, tok=token):
+            return json.load(urllib.request.urlopen(urllib.request.Request(
+                self.url + "_act", data=urllib.parse.urlencode(
+                    {"token": tok, "topic": "t", "page": "index", "kind": kind, "text": text}).encode())))
+
         r = act("explain", "The cache\n serves")  # selection spans a line break in the browser
         self.assertEqual(r["go"], "/t/1-the-cache-serves.md")
         self.assertIn('explain "The cache serves" as used in index.md', r["msg"])  # wake none: user pastes it
@@ -483,9 +780,10 @@ class CodexStatus(unittest.TestCase):
             pidfile = root / "server.pid"
             pidfile.write_text(f"{os.getpid()}\nhttp://127.0.0.1:12345/\n")
             self.assertEqual(codex_status.server_status(cwd), "http://127.0.0.1:12345/")
-            with patch.object(codex_status.os, "kill", side_effect=ProcessLookupError):
+            with patch("wiki_status.os.kill", side_effect=ProcessLookupError):
                 self.assertIsNone(codex_status.server_status(cwd))
-            for content in ("broken", "0\nhttp://127.0.0.1:12345/", f"{os.getpid()}\nhttps://example.com/"):
+            for content in ("broken", "0\nhttp://127.0.0.1:12345/", f"{os.getpid()}\nhttps://example.com/",
+                            f"{os.getpid()}\nhttp://127.0.0.1:65536/"):
                 pidfile.write_text(content)
                 self.assertIsNone(codex_status.server_status(cwd))
 

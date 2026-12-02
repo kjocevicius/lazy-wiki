@@ -1,14 +1,17 @@
 """Generate wiki pages through an ACP subprocess owned by the wiki server."""
 
 import asyncio
+import hashlib
 import os
 import re
 import tempfile
 import threading
 from concurrent.futures import CancelledError
+from contextlib import AsyncExitStack
 from pathlib import Path
 
-from pages import LINK, lint
+from pages import publish, stub_source
+from wiki_roots import workspace_commit
 
 COMMANDS = {
     "pi": ("pi-acp",),
@@ -16,29 +19,32 @@ COMMANDS = {
     "claude": ("claude-agent-acp",),
     "codex": ("codex-acp",),
     "cursor": ("agent", "acp"),
+    "opencode": ("opencode", "acp"),
 }
 TIMEOUT = 300
 DRAFT_LIMIT = 128 * 1024
 PAGE_START = re.compile(r"(?m)^# ")
-SKILL = Path(__file__).resolve().parents[1] / "SKILL.md"
+FORMAT = Path(__file__).resolve().parents[1] / "references" / "page-format.md"
 
 
-def page_prompt(path, instruction):
+def page_prompt(request, original=None):
     """Use the originating link and the topic's notes as research context."""
+    path = request.path
     sections = [
-        f"Research the linked wiki page {path.name} in the current repository.",
-        instruction,
-        "Use these lazy-wiki page format rules:\n" +
-        SKILL.read_text().split("Write order:", 1)[1].split("## 3.", 1)[0],
+        (f"Edit the wiki page {path.name} in the current repository. Change only what the instruction requires."
+         if original is not None else f"Research the linked wiki page {path.name} in the current repository."),
+        "Use these lazy-wiki page format rules:\n" + FORMAT.read_text(),
     ]
-    for parent in sorted(path.parent.glob("*.md")):
-        if parent.is_symlink() or not parent.is_file():
-            continue
-        text = parent.read_text(errors="replace")
-        labels = [label for label, href in LINK.findall(text) if href.removeprefix("./") == path.name]
-        if labels:
-            sections.append(f"Link text in {parent.name}: {labels[0]}\n\n{text}")
-            break
+    if original is not None:
+        sections.extend([f"Change instruction: {request.text}", f"Saved page:\n\n{original.decode('utf-8', errors='replace')}"])
+    elif request.parent:
+        sections.append(request.question)
+        parent = path.with_name(request.parent)
+        if parent.is_file() and not parent.is_symlink():
+            sections.append(f"Parent page {parent.name}:\n\n{parent.read_text(errors='replace')}")
+    elif source := stub_source(path):
+        parent, label = source
+        sections.append(f"Link text in {parent.name}: {label}\n\n{parent.read_text(errors='replace')}")
     notes = path.parent / "_notes.md"
     if notes.is_file() and not notes.is_symlink():
         sections.append("Prior research notes:\n" + notes.read_text(errors="replace"))
@@ -57,15 +63,18 @@ class Writer:
         self.text_block = TextContentBlock
 
         class WikiClient(Client):
-            def __init__(self, update, permission):
+            def __init__(self):
+                self.session_id = None
+                self.begin_turn(None, None)
+
+            def begin_turn(self, update, permission):
                 self.update = update
                 self.permission = permission
-                self.session_id = None
                 self.markdown = ""
                 self.overflow = False
 
             async def session_update(self, session_id, update, **kwargs):
-                if session_id != self.session_id or update.session_update != "agent_message_chunk":
+                if self.update is None or session_id != self.session_id or update.session_update != "agent_message_chunk":
                     return
                 if update.content.type == "text" and not self.overflow:
                     text = update.content.text
@@ -81,7 +90,8 @@ class Writer:
 
             async def request_permission(self, session_id, tool_call, options, **kwargs):
                 allowed = {option.option_id: option.name for option in options if option.kind == "allow_once"}
-                selected = await self.permission(tool_call.title, tool_call.raw_input, allowed) if allowed else None
+                selected = (await self.permission(tool_call.title, tool_call.raw_input, allowed)
+                            if allowed and self.permission and session_id == self.session_id else None)
                 outcome = AllowedOutcome(option_id=selected) if selected in allowed else DeniedOutcome()
                 return RequestPermissionResponse(outcome=outcome)
 
@@ -93,9 +103,12 @@ class Writer:
         self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
         self.thread.start()
         self.active = asyncio.Lock()
+        self.sessions = {}
+        self.expired = set()
+        self.turns = set()
 
-    def submit(self, path, instruction, update, done, permission, workspace):
-        future = asyncio.run_coroutine_threadsafe(self.generate(path, instruction, update, permission, workspace), self.loop)
+    def submit(self, request, update, done, permission, workspace):
+        future = asyncio.run_coroutine_threadsafe(self.generate(request, update, permission, workspace), self.loop)
 
         def finish(result):
             try:
@@ -109,31 +122,63 @@ class Writer:
 
         future.add_done_callback(finish)
 
-    async def generate(self, path, instruction, update, permission, workspace):
-        async with self.active:
-            if path.exists():
-                return
-            await asyncio.wait_for(self.write_page(path, instruction, update, permission, workspace), TIMEOUT)
+    async def generate(self, request, update, permission, workspace):
+        task = asyncio.current_task()
+        self.turns.add(task)
+        try:
+            async with self.active:
+                if request.path.exists() and request.kind != "change":
+                    return
+                try:
+                    await asyncio.wait_for(self.write_page(request, update, permission, workspace), TIMEOUT)
+                except TimeoutError:
+                    if session := self.sessions.pop(workspace, None):
+                        self.expired.add(workspace)
+                        await self.close_session(session)
+                        raise RuntimeError("The ACP turn timed out. Restart the wiki to reconnect.") from None
+                    raise RuntimeError("The ACP adapter timed out while opening the session.") from None
+        finally:
+            self.turns.discard(task)
 
-    async def write_page(self, path, instruction, update, permission, workspace):
+    async def connection(self, workspace):
+        if workspace in self.expired:
+            raise RuntimeError("The previous ACP turn timed out. Restart the wiki to reconnect.")
+        if workspace in self.sessions:
+            _, conn, client, process = self.sessions[workspace]
+            if process.returncode is not None:
+                raise RuntimeError("The ACP session has closed. Restart the wiki to reconnect.")
+            return conn, client
+        env = os.environ.copy()
+        if Path(self.command[0]).name == "claude-agent-acp":
+            env.pop("CLAUDECODE", None)
+        client = self.client()
+        async with AsyncExitStack() as stack:
+            conn, process = await stack.enter_async_context(self.spawn(
+                client, *self.command, cwd=workspace, env=env, transport_kwargs={"stderr": None},
+                use_unstable_protocol=True))
+            initialized = await conn.initialize(protocol_version=self.protocol_version)
+            if any(method.id == "cursor_login" for method in initialized.auth_methods or ()):
+                await conn.authenticate(method_id="cursor_login")
+            client.session_id = (await conn.new_session(cwd=str(workspace), mcp_servers=[])).session_id
+            self.sessions[workspace] = stack.pop_all(), conn, client, process
+        return conn, client
+
+    async def write_page(self, request, update, permission, workspace):
+        commit = workspace_commit(workspace)
+        original = request.path.read_bytes() if request.kind == "change" else None
+        revision = hashlib.sha256(original).hexdigest() if original is not None else None
         with tempfile.TemporaryDirectory(prefix="lazy-wiki-") as folder:
             staged = Path(folder) / "page.md"
-            prompt = page_prompt(path, instruction)
+            prompt = page_prompt(request, original)
             if self.completion_only:
                 prompt += f"\n\nWrite the complete Markdown to {staged}. Leave the wiki files alone."
             else:
                 prompt += ("\n\nReturn only the complete Markdown page as plain assistant text, "
                            "starting with its # title. Leave the wiki files alone.")
-            client = self.client((lambda _: None) if self.completion_only else update, permission)
-            async with self.spawn(client, *self.command, cwd=workspace,
-                                  env=os.environ.copy(), transport_kwargs={"stderr": None},
-                                  use_unstable_protocol=True) as (conn, _):
-                initialized = await conn.initialize(protocol_version=self.protocol_version)
-                if any(method.id == "cursor_login" for method in initialized.auth_methods or ()):
-                    await conn.authenticate(method_id="cursor_login")
-                session = await conn.new_session(cwd=str(workspace), mcp_servers=[])
-                client.session_id = session.session_id
-                response = await conn.prompt(session_id=session.session_id, prompt=[self.text_block(text=prompt)])
+            conn, client = await self.connection(workspace)
+            client.begin_turn((lambda _: None) if self.completion_only else update, permission)
+            try:
+                response = await conn.prompt(session_id=client.session_id, prompt=[self.text_block(text=prompt)])
                 if response.stop_reason != "end_turn":
                     raise RuntimeError(f"The agent stopped before completing the page ({response.stop_reason}).")
                 if self.completion_only:
@@ -147,36 +192,34 @@ class Writer:
                     if match is None:
                         raise ValueError("No Markdown page arrived. Check the agent login or try completion-only mode.")
                     markdown = client.markdown[match.start():]
-            publish(path, markdown)
+            finally:
+                client.begin_turn(None, None)
+            publish(request.path, markdown, commit=commit, revision=revision)
+
+    async def close_session(self, session):
+        stack, _, _, process = session
+        try:
+            await asyncio.wait_for(stack.aclose(), 4)
+        finally:
+            if process.returncode is None:
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
 
     def close(self):
         async def shutdown():
-            tasks = asyncio.all_tasks() - {asyncio.current_task()}
+            # Cancel turns before closing their connections; leave SDK reader tasks alone.
+            tasks = tuple(self.turns)
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            await asyncio.gather(*(self.close_session(session) for session in self.sessions.values()), return_exceptions=True)
 
         cleanup = asyncio.run_coroutine_threadsafe(shutdown(), self.loop)
         try:
-            cleanup.result(timeout=5)
+            cleanup.result(timeout=10)
         finally:
             self.loop.call_soon_threadsafe(self.loop.stop)
             self.thread.join()
             self.loop.close()
-
-
-def publish(path, markdown):
-    markdown = markdown.strip()
-    if path.exists():
-        return
-    if path.parent.resolve() != path.parent:
-        raise ValueError("The wiki page directory changed during generation.")
-    if not markdown.startswith("# ") or lint(markdown):
-        raise ValueError("The agent returned a page that did not follow the wiki format.")
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent) as staged:
-        staged.write(markdown + "\n")
-        staged.flush()
-        try:
-            os.link(staged.name, path)
-        except FileExistsError:
-            pass  # The first completed writer owns the destination.
