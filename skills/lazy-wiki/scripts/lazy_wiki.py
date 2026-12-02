@@ -25,8 +25,8 @@ from urllib.parse import parse_qs
 import agent
 from acp_writer import COMMANDS, DRAFT_LIMIT, Writer
 from agent import log, notify, open_viewer, wake_mode
-from pages import NAME, add_dig_deeper, is_stub, links, lint, link_selection, new_page_name, page_tree
-from wiki_roots import active_context, migrate, related_stores
+from pages import NAME, add_dig_deeper, checked_page, is_stub, links, lint, link_selection, new_page_name, page_tree, topic_dirs, topic_title
+from wiki_roots import active_context, can_generate, default_root, prepare_store, related_stores, storage_root
 
 REWAKE_S = 300  # re-send a request if the page still doesn't exist after this long
 
@@ -148,11 +148,8 @@ def store_info(key):
     return RELATED.get(key) if key else (ROOT, CONTEXT_ROOTS)
 
 
-def can_generate(key, roots):
-    context = active_context(roots)
-    if not key:
-        return context is not None
-    return not roots[0].is_dir() and context is not None and (writer or context == LAUNCH_WORKSPACE)
+def store_writable(key, roots):
+    return can_generate(roots, LAUNCH_WORKSPACE, related=bool(key), acp=bool(writer))
 
 
 def topic_url(key, topic):
@@ -207,10 +204,9 @@ class Handler(BaseHTTPRequestHandler):
     def action_path(self, form):
         key, topic, page = (form.get(field, "") for field in ("store", "topic", "page"))
         store = store_info(key)
-        if not (store and NAME.fullmatch(topic) and NAME.fullmatch(page) and can_generate(key, store[1])):
+        if not (store and store_writable(key, store[1])):
             return None
-        path = store[0] / topic / f"{page}.md"
-        return path if path.resolve() == path else None
+        return checked_page(store[0], topic, page)
 
     def do_POST(self):
         form = {k: v[0] for k, v in parse_qs(self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()).items()}
@@ -288,6 +284,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         raw, _, query = self.path.partition("?")
+        if raw == "/_status":
+            topic = parse_qs(query).get("topic", [""])[0]
+            if topic:
+                path = checked_page(ROOT, topic, "index")
+                if path is None or not path.is_file():
+                    return self.not_found()
+            return self.reply(200, json.dumps({"pid": os.getpid(), "wake": "acp" if writer else agent.MODE}),
+                              [("Cache-Control", "no-store")], ctype="application/json")
         if raw == "/_marked.js":
             return self.reply(200, MARKED, [("Cache-Control", "max-age=86400")], ctype="text/javascript; charset=utf-8")
         if raw == "/_search":
@@ -306,8 +310,8 @@ class Handler(BaseHTTPRequestHandler):
         if len(parts) == 1 and not raw.endswith("/"):  # relative links need the trailing slash
             return self.reply(301, "", [("Location", topic_url(store_key, topic))])
         store, roots = store_info(store_key)
-        path = store / topic / f"{page}.md"
-        if path.resolve() != path:
+        path = checked_page(store, topic, page)
+        if path is None:
             return self.not_found()
         if query == "ready":
             if not path.is_file() and not self.valid_stub(path):
@@ -320,7 +324,7 @@ class Handler(BaseHTTPRequestHandler):
             if resend:
                 notify(f"generate {path}")
             return self.reply(200, "ready" if path.is_file() else "waiting", [("Cache-Control", "no-store")], ctype="text/plain")
-        writable = can_generate(store_key, roots)
+        writable = store_writable(store_key, roots)
         if query == "draft" and writable and (writer or stream_stdin):
             if not path.is_file() and not self.valid_stub(path):
                 return self.not_found()
@@ -421,22 +425,24 @@ class Handler(BaseHTTPRequestHandler):
                             nav=nav(path.parent, page), copy=copy, store_key=store_key) + controls)
 
     def get_topics(self, query):
-        topics = sorted((d for d in ROOT.iterdir() if d.is_dir()), key=lambda d: -d.stat().st_mtime)
+        topics = topic_dirs(ROOT)
         shared = [(key, roots[0], path) for key, (store, roots) in RELATED.items()
-                  for path in store.iterdir()
-                  if NAME.fullmatch(path.name) and not path.is_symlink() and (path / "index.md").is_file()]
+                   for path in topic_dirs(store) if (path / "index.md").is_file()]
         shared.sort(key=lambda item: (str(item[1]), item[2].name))
         # A new topic dir bumps ROOT; its first page bumps the topic dir.
         directories = [ROOT, *topics, *(store for store, _ in RELATED.values()), *(p for _, _, p in shared)]
         mtime = f"{max(d.stat().st_mtime_ns for d in directories)}-{agent.MODE}"
         if query == "mtime":
             return self.reply(200, mtime, ctype="text/plain")
-        lines = [f"- [{d.name}]({d.name}/)" for d in topics]
+        def label(path):
+            return (topic_title(path) or path.name).replace("[", "(").replace("]", ")")
+
+        lines = [f"- [{label(d)}]({d.name}/)" for d in topics]
         if shared:
             lines.extend(("", "## Worktree wikis", ""))
             for key, workspace, path in shared:
                 worktree = workspace.name.replace("[", "(").replace("]", ")").replace("\n", " ")
-                lines.append(f"- [{path.name}](/_worktrees/{key}/{path.name}/) ({worktree})")
+                lines.append(f"- [{label(path)}](/_worktrees/{key}/{path.name}/) ({worktree})")
         self.reply(200, doc("lazy-wiki", html.escape("# lazy-wiki\n" + ("\n".join(lines) or "No topics yet.")),
                             markdown=True, mtime=mtime))
 
@@ -490,11 +496,6 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-def default_root():
-    """One dir per context root (where the agent runs), so agents in other repos or worktrees don't collide."""
-    return Path.home() / ".lazy-wiki" / re.sub(r"[^A-Za-z0-9-]", "-", os.getcwd())
-
-
 def migrate_local_docs():
     """Move topics from the old default root (local_docs/lazy-wiki in the repo) into ROOT."""
     old = Path("local_docs/lazy-wiki").resolve()
@@ -515,16 +516,6 @@ def migrate_local_docs():
 
 
 
-def check_not_tracked(root):
-    """Exit if root is inside a git repo without being ignored, so pages can't be committed by mistake."""
-    try:  # exit 1 = inside the repo and not ignored; 128 = outside any repo
-        near = next(d for d in (root, *root.parents) if d.is_dir())  # git compares real paths; root may not exist yet
-        if subprocess.run(["git", "-C", near, "check-ignore", "-q", root], capture_output=True).returncode == 1:
-            sys.exit(f"lazy-wiki: {root} is in the repo but not git-ignored; ignore it or set LAZY_WIKI_ROOT")
-    except OSError:
-        pass  # no git: nothing to commit by mistake
-
-
 def write_pidfile(pidfile):
     """Record this server so a later session can find and stop it; note a server that is still running."""
     previous = ""
@@ -540,7 +531,7 @@ def write_pidfile(pidfile):
 
 def parse_args():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--root", type=Path, default=Path(os.environ.get("LAZY_WIKI_ROOT") or default_root()),
+    ap.add_argument("--root",
                     help="default: env LAZY_WIKI_ROOT, else ~/.lazy-wiki/<cwd-with-dashes>; relative to cwd (the repo root)")
     ap.add_argument("--port", type=int, default=0, help="0 picks a free port")
     ap.add_argument("--topic", help="topic to open in the browser on startup (default: the topic list)")
@@ -564,18 +555,17 @@ def parse_args():
 def main():
     global ROOT, RELATED, CONTEXT_ROOTS, LAUNCH_WORKSPACE, URL, writer, stream_stdin, agent_name
     args = parse_args()
-    ROOT = args.root.expanduser().resolve()
-    check_not_tracked(ROOT)
-    ROOT.mkdir(parents=True, exist_ok=True)
     workspace = Path.cwd().resolve()
     LAUNCH_WORKSPACE = workspace
+    ROOT = storage_root(workspace, args.root)
     try:
-        CONTEXT_ROOTS = migrate(ROOT, workspace)
-    except (OSError, ValueError, RuntimeError) as error:
-        sys.exit(f"lazy-wiki: could not read or migrate metadata: {error}")
-    if ROOT == default_root().resolve():  # only when not overridden
+        CONTEXT_ROOTS = prepare_store(ROOT, workspace)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        sys.exit(f"lazy-wiki: {error}")
+    default = default_root(workspace).resolve()
+    if ROOT == default:  # only when not overridden
         migrate_local_docs()
-    RELATED = related_stores(ROOT, workspace, default_root().expanduser().resolve().parent)
+    RELATED = related_stores(ROOT, workspace, default.parent)
     agent.MODE = wake_mode(args.notify_stdout)
     stream_stdin = args.stream_stdin and args.notify_stdout
     host = args.agent or ("codex" if os.environ.get("CODEX_THREAD_ID") else

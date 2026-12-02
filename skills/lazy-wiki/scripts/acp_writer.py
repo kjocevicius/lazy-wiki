@@ -8,7 +8,8 @@ import threading
 from concurrent.futures import CancelledError
 from pathlib import Path
 
-from pages import LINK, lint
+from pages import publish, stub_source
+from wiki_roots import workspace_commit
 
 COMMANDS = {
     "pi": ("pi-acp",),
@@ -21,7 +22,7 @@ COMMANDS = {
 TIMEOUT = 300
 DRAFT_LIMIT = 128 * 1024
 PAGE_START = re.compile(r"(?m)^# ")
-SKILL = Path(__file__).resolve().parents[1] / "SKILL.md"
+FORMAT = Path(__file__).resolve().parents[1] / "references" / "page-format.md"
 
 
 def page_prompt(path, instruction):
@@ -29,17 +30,11 @@ def page_prompt(path, instruction):
     sections = [
         f"Research the linked wiki page {path.name} in the current repository.",
         instruction,
-        "Use these lazy-wiki page format rules:\n" +
-        SKILL.read_text().split("Write order:", 1)[1].split("## 3.", 1)[0],
+        "Use these lazy-wiki page format rules:\n" + FORMAT.read_text(),
     ]
-    for parent in sorted(path.parent.glob("*.md")):
-        if parent.is_symlink() or not parent.is_file():
-            continue
-        text = parent.read_text(errors="replace")
-        labels = [label for label, href in LINK.findall(text) if href.removeprefix("./") == path.name]
-        if labels:
-            sections.append(f"Link text in {parent.name}: {labels[0]}\n\n{text}")
-            break
+    if source := stub_source(path):
+        parent, label = source
+        sections.append(f"Link text in {parent.name}: {label}\n\n{parent.read_text(errors='replace')}")
     notes = path.parent / "_notes.md"
     if notes.is_file() and not notes.is_symlink():
         sections.append("Prior research notes:\n" + notes.read_text(errors="replace"))
@@ -117,6 +112,7 @@ class Writer:
             await asyncio.wait_for(self.write_page(path, instruction, update, permission, workspace), TIMEOUT)
 
     async def write_page(self, path, instruction, update, permission, workspace):
+        commit = workspace_commit(workspace)
         with tempfile.TemporaryDirectory(prefix="lazy-wiki-") as folder:
             staged = Path(folder) / "page.md"
             prompt = page_prompt(path, instruction)
@@ -148,7 +144,7 @@ class Writer:
                     if match is None:
                         raise ValueError("No Markdown page arrived. Check the agent login or try completion-only mode.")
                     markdown = client.markdown[match.start():]
-            publish(path, markdown)
+            publish(path, markdown, commit=commit)
 
     def close(self):
         async def shutdown():
@@ -164,20 +160,3 @@ class Writer:
             self.loop.call_soon_threadsafe(self.loop.stop)
             self.thread.join()
             self.loop.close()
-
-
-def publish(path, markdown):
-    markdown = markdown.strip()
-    if path.exists():
-        return
-    if path.parent.resolve() != path.parent:
-        raise ValueError("The wiki page directory changed during generation.")
-    if not markdown.startswith("# ") or lint(markdown):
-        raise ValueError("The agent returned a page that did not follow the wiki format.")
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent) as staged:
-        staged.write(markdown + "\n")
-        staged.flush()
-        try:
-            os.link(staged.name, path)
-        except FileExistsError:
-            pass  # The first completed writer owns the destination.

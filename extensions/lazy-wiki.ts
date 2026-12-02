@@ -85,7 +85,8 @@ export default function (pi: ExtensionAPI) {
 		const { path, content } = call.arguments;
 		if (typeof path !== "string" || typeof content !== "string" || !path.endsWith(".md")) return;
 		const root = resolve(ctx.cwd, process.env.LAZY_WIKI_ROOT || defaultRoot(ctx.cwd));
-		const target = resolve(ctx.cwd, path.startsWith("~/") ? join(homedir(), path.slice(2)) : path);
+		const target = resolve(ctx.cwd, path.startsWith("~/") ? join(homedir(), path.slice(2)) : path)
+			.replace(/\/\.([A-Za-z0-9][A-Za-z0-9_-]*)\.draft-[a-f0-9]{16}\.md$/, "/$1.md");
 		if (!target.startsWith(root + "/") || !content || content.length > 128 * 1024) return;
 		if (lastPreview?.path === target && lastPreview.draft === content) return;
 		lastPreview = { path: target, draft: content };

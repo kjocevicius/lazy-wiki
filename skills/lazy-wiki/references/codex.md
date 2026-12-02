@@ -16,9 +16,8 @@ Keep that execution session running after the initial reply. Retain its ID for d
 Do not use `nohup`, `&`, or a detached shell: the execution environment can clean up those child processes.
 If the command exits instead of returning a session ID, inspect its output before sharing a URL.
 
-Read the URL from the startup output or `<root>/server.pid`.
-In a separate execution call, request `<URL><topic>/` and check for HTTP 200 and the expected topic title.
-Share the URL only after that check succeeds. A startup log or pidfile alone does not prove availability.
+In a separate execution call, run `python3 <this-skill>/scripts/wiki_cli.py status <topic> --wait 10` (omit the topic for browsing).
+Share the returned URL only after the readiness check succeeds. A startup log or pidfile alone does not prove availability.
 If localhost access is blocked, request the required execution permission and retry the check.
 If the server stops, restart it in a persistent session and check the URL again.
 

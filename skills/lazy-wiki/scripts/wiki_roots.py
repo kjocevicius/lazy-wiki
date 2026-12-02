@@ -10,6 +10,44 @@ from pathlib import Path
 from agent import log
 
 
+def default_root(workspace):
+    return Path.home() / ".lazy-wiki" / re.sub(r"[^A-Za-z0-9-]", "-", str(workspace))
+
+
+def storage_root(workspace, configured=None):
+    configured = configured or os.environ.get("LAZY_WIKI_ROOT")
+    return (workspace / Path(configured).expanduser() if configured else default_root(workspace)).resolve()
+
+
+def check_not_tracked(path, *, directory=False):
+    near = next((d for d in path.parents if d.is_dir()), path)
+    try:
+        inside = subprocess.run(["git", "-C", near, "rev-parse", "--is-inside-work-tree"],
+                                capture_output=True, text=True, timeout=5)
+        if inside.stdout.strip() != "true":
+            return
+        ignored = subprocess.run(["git", "-C", near, "check-ignore", "-q", "--", str(path) + ("/" if directory else "")],
+                                 capture_output=True, timeout=5)
+    except FileNotFoundError:
+        return
+    if ignored.returncode != 0:
+        raise ValueError(f"{path} is in the repo but not git-ignored; ignore it or set LAZY_WIKI_ROOT")
+
+
+def prepare_store(root, workspace):
+    check_not_tracked(root, directory=True)
+    root.mkdir(parents=True, exist_ok=True)
+    return migrate(root, workspace)
+
+
+def workspace_commit(workspace):
+    try:
+        return subprocess.run(["git", "-C", workspace, "rev-parse", "--short", "HEAD"],
+                              capture_output=True, check=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return "unavailable"
+
+
 def main_checkout(workspace):
     if not workspace.is_dir():
         return None
@@ -26,7 +64,7 @@ def main_checkout(workspace):
     return None
 
 
-def migrate(store, origin=None):
+def migrate(store, origin=None, *, write=True):
     """Keep the original workspace first so ACP continues to use it."""
     meta = store / "metadata.json"
     if meta.is_symlink():
@@ -51,7 +89,7 @@ def migrate(store, origin=None):
             roots.append(main)
     after = {**before, "context-roots": [str(path) for path in roots]}
     after.pop("context-root", None)
-    if after != before:
+    if write and after != before:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=store, delete=False) as file:
             staged = Path(file.name)
             file.write(json.dumps(after, indent=2) + "\n")
@@ -62,16 +100,16 @@ def migrate(store, origin=None):
     return tuple(roots)
 
 
-def related_stores(root, workspace, default_parent):
+def related_stores(root, workspace, default_parent, *, write=True):
     """Only indexed stores can appear as related wikis."""
-    if root.parent != default_parent:
+    if root.parent != default_parent or not default_parent.is_dir():
         return {}
     related = {}
     for store in default_parent.iterdir():
         if store == root or store.is_symlink() or not store.is_dir():
             continue
         try:
-            roots = migrate(store)
+            roots = migrate(store, write=write)
         except (OSError, ValueError, RuntimeError) as error:
             log(f"could not migrate {store}: {error}")
             continue
@@ -82,3 +120,8 @@ def related_stores(root, workspace, default_parent):
 
 def active_context(roots):
     return next((root for root in roots if root.is_dir()), None)
+
+
+def can_generate(roots, workspace, *, related=False, acp=False):
+    context = active_context(roots)
+    return context is not None and (not related or not roots[0].is_dir()) and (acp or context == workspace)

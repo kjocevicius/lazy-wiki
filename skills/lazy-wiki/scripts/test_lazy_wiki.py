@@ -22,7 +22,9 @@ from unittest.mock import patch
 import codex_status
 import agent
 import lazy_wiki
-from acp_writer import publish
+from pages import publish
+
+DEPTH = "\n## Details\n1. Evidence.\n\n## Dig deeper\n1. [Why?](stub)\n2. [How?](stub)\n"
 
 SCRIPT = Path(__file__).with_name("lazy_wiki.py")
 ENV = {k: v for k, v in os.environ.items() if k not in ("OMPCODE", "HC_TERMINAL_ID", "CODEX_THREAD_ID", "CURSOR_AGENT")}
@@ -47,6 +49,107 @@ def server_url(process):
 
 
 class LazyWiki(unittest.TestCase):
+    def test_preflight_refuses_unignored_storage_before_creating_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            subprocess.run(["git", "init", "-q", folder], check=True)
+            root = Path(folder) / "wiki"
+            result = subprocess.run([sys.executable, str(SCRIPT.with_name("wiki_cli.py")),
+                                     "--root", str(root), "prepare", "a-topic"],
+                                    cwd=folder, capture_output=True, text=True)
+            self.assertIn("not git-ignored", result.stderr)
+            self.assertFalse(root.exists())
+
+    def test_cli_resolves_a_linked_stub_to_its_question(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            command = [sys.executable, str(SCRIPT.with_name("wiki_cli.py")), "--root", folder]
+            def cli(*args, check=True):
+                return subprocess.run([*command, *args], cwd=root, capture_output=True, text=True, check=check)
+
+            cli("prepare", "topic")
+            topic = root / "topic"
+            (topic / "index.md").write_text("# A topic\n[Why?](1-why.md)\n")
+            request = json.loads(cli("resolve", f"[lazy-wiki] generate {topic / '1-why.md'}").stdout)
+            self.assertEqual(request["question"], "Why?")
+            self.assertEqual(request["parent"], str(topic / "index.md"))
+            self.assertNotEqual(cli("resolve", f"generate {topic / 'unlinked.md'}", check=False).returncode, 0)
+            self.assertEqual(json.loads(cli("list").stdout), [{"topic": "topic", "title": "A topic"}])
+
+    def test_cli_publishes_new_and_edited_drafts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            def cli(*args, check=True):
+                result = subprocess.run([sys.executable, str(SCRIPT.with_name("wiki_cli.py")), "--root", str(root / "wiki.md store"),
+                                         *args], cwd=root, capture_output=True, text=True, check=check)
+                return json.loads(result.stdout) if check else result
+
+            prepared = cli("prepare", "topic")
+            page, draft = Path(prepared["page"]), Path(prepared["draft"])
+            draft.write_text("# A topic\n\n## Answer\nOriginal answer.\n" + DEPTH)
+            self.assertTrue(cli("publish", page, draft, "--commit", prepared["commit"])["published"])
+            self.assertFalse(draft.exists())
+            request = f"change {page}: Clarify the answer."
+            edit = cli("resolve", "--edit", request)
+            edited = Path(edit["draft"])
+            page.write_text(page.read_text().replace("Original answer.", "A newer answer."))
+            edited.write_text(edited.read_text().replace("Original answer.", "Edited answer."))
+            stale = cli("publish", page, edited, "--revision", edit["revision"], check=False)
+            self.assertIn("changed while you were editing", stale.stderr)
+            self.assertIn("A newer answer.", page.read_text())
+            edit = cli("resolve", "--edit", request)
+            edited = Path(edit["draft"])
+            edited.write_text(edited.read_text().replace("A newer answer.", "Edited answer."))
+            self.assertTrue(cli("publish", page, edited, "--revision", edit["revision"])["published"])
+            self.assertIn("Edited answer.", page.read_text())
+
+    def test_publisher_stamps_commit_and_allocates_distinct_stub_names(self):
+        with tempfile.TemporaryDirectory() as folder:
+            topic = Path(folder).resolve()
+            (topic / "1-used.md").touch()
+            target = topic / "index.md"
+            publish(target, "# Title\n\n## Answer\nAn answer.\n\n## Details\n1. Evidence.\n\n"
+                            "## Dig deeper\n1. [Why?](stub)\n2. [Why?](stub)", commit="1234567")
+            self.assertIn("[Why?](2-why.md)\n2. [Why?](3-why.md)", target.read_text())
+            self.assertTrue(target.read_text().endswith("commit 1234567\n"))
+
+    def test_publisher_rejects_an_invalid_initial_page(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder).resolve() / "index.md"
+            with self.assertRaisesRegex(ValueError, "section order"):
+                publish(target, "# Title\n## Details\n1. Evidence.\n## Answer\nAn answer.\n"
+                                "## Dig deeper\n1. [Why?](stub)\n2. [How?](stub)")
+            self.assertFalse(target.exists())
+
+    def test_status_returns_the_ready_topic_url_and_wake_mode(self):
+        p = self.start("--notify-stdout")
+        result = subprocess.run([sys.executable, str(SCRIPT.with_name("wiki_cli.py")), "--root", str(self.root),
+                                 "status", "t", "--pid", str(p.pid)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["url"], self.url + "t/")
+        self.assertEqual(json.loads(result.stdout)["wake"], "stdout")
+
+    def test_resume_reports_pages_that_cite_changed_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            workspace = Path(folder)
+            root = workspace / "wiki"
+            def git(*args):
+                return subprocess.check_output(["git", "-C", workspace, *args], text=True).strip()
+
+            git("init", "-q")
+            (workspace / "source.py").write_text("old\n")
+            git("add", "source.py")
+            git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "start")
+            before = git("rev-parse", "--short", "HEAD")
+            (workspace / "source.py").write_text("new\n")
+            git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qam", "change")
+            topic = root / "topic"
+            topic.mkdir(parents=True)
+            (topic / "index.md").write_text(f"# Topic\nSee `source.py:1`.\n\ncommit {before}\n")
+            result = subprocess.run([sys.executable, str(SCRIPT.with_name("wiki_cli.py")), "--root", str(root),
+                                     "resume", "topic"], cwd=workspace, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)["possibly_stale"], {"index.md": ["source.py"]})
+
     @unittest.skipUnless((SCRIPT.parents[3] / "mise.toml").is_file(), "mise config not available in skill-only install")
     def test_standalone_python_matches_managed_runtime(self):
         entry = SCRIPT.with_name("acp_server.py")
@@ -74,7 +177,7 @@ class LazyWiki(unittest.TestCase):
             (root / "topic").mkdir(parents=True)
             (root / "topic" / "index.md").write_text("# Topic\n[detail](detail.md)\n")
             adapter = base / "adapter.py"
-            adapter.write_text('''import json, sys
+            adapter.write_text(f"DEPTH = {DEPTH!r}\n" + '''import json, sys
 for line in sys.stdin:
     request = json.loads(line)
     if "id" not in request: continue
@@ -82,7 +185,7 @@ for line in sys.stdin:
     if method == "initialize": result = {"protocolVersion": request["params"]["protocolVersion"]}
     elif method == "session/new": result = {"sessionId": "test"}
     elif method == "session/prompt":
-        print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "test", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "# Detail\\n\\n## Answer\\nA page.\\n"}}}}), flush=True)
+        print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "test", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "# Detail\\n\\n## Answer\\nA page.\\n" + DEPTH}}}}), flush=True)
         result = {"stopReason": "end_turn"}
     else: result = {}
     print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
@@ -97,7 +200,9 @@ for line in sys.stdin:
                     if state["state"] != "generating": break
                     time.sleep(0.05)
                 self.assertEqual(state["state"], "ready", state.get("error"))
-                self.assertEqual((root / "topic" / "detail.md").read_text(), "# Detail\n\n## Answer\nA page.\n")
+                self.assertEqual((root / "topic" / "detail.md").read_text(), "# Detail\n\n## Answer\nA page.\n" +
+                                 DEPTH.replace("[Why?](stub)", "[Why?](1-why.md)").replace("[How?](stub)", "[How?](2-how.md)") +
+                                 "\ncommit unavailable\n")
             finally:
                 process.terminate()
                 try: process.communicate(timeout=10)
@@ -288,6 +393,9 @@ for line in sys.stdin:
                     self.assertIn(f"Context root <code>{worktree}</code>", get(url + route)[1])
                     self.assertIn("# Worktree child", get(url + route + "child.md")[1])
                     self.assertEqual(get(url + route + "missing.md")[0], 404)
+                    resolve = [sys.executable, str(SCRIPT.with_name("wiki_cli.py")), "resolve", f"generate {topic / 'missing.md'}"]
+                    blocked = subprocess.run(resolve, cwd=main, env=env, capture_output=True, text=True)
+                    self.assertIn("Wiki is not writable", blocked.stderr)
                     self.assertEqual(json.loads(metadata.read_text()), {
                         "context-roots": [str(worktree), str(main)], "extra": True,
                     })
@@ -296,6 +404,8 @@ for line in sys.stdin:
                     self.assertIn(f"Context root <code>{main}</code>", body)
                     token = re.search(r'"token": "([^"]+)"', body)[1]
                     self.assertEqual(get(url + route + "missing.md")[0], 202)
+                    allowed = subprocess.check_output(resolve, cwd=main, env=env, text=True)
+                    self.assertEqual(json.loads(allowed)["question"], "Missing")
                     request = urllib.request.Request(url + "_act", data=urllib.parse.urlencode({
                         "token": token, "store": store.name, "topic": "shared", "page": "index",
                         "kind": "ask", "text": "Why?",
@@ -340,7 +450,7 @@ for line in sys.stdin:
         self.addCleanup(agent_dir.cleanup)
         folder = Path(agent_dir.name)
         script = folder / "agent.py"
-        script.write_text(r"""
+        script.write_text(f"DEPTH = {DEPTH!r}\n" + r"""
 import json
 import re
 import sys
@@ -382,7 +492,7 @@ for line in sys.stdin:
             time.sleep(0.01)
         stop = (folder / "finish").read_text()
         if stop == "end_turn":
-            page = "# A\n\n## Answer\nThis is the answer.\n"
+            page = "# A\n\n## Answer\nThis is the answer.\n" + DEPTH
             if staged:
                 Path(staged[1]).write_text(page)
             else:
@@ -406,7 +516,9 @@ for line in sys.stdin:
         (folder / "finish").write_text("end_turn")
         self.wait_for_draft(lambda snapshot: snapshot["state"] == "ready")
         self.assertEqual((folder / "calls").read_text().splitlines(), ["prompt"])
-        self.assertEqual(target.read_text(), "# A\n\n## Answer\nThis is the answer.\n")
+        self.assertEqual(target.read_text(), "# A\n\n## Answer\nThis is the answer.\n" +
+                         DEPTH.replace("[Why?](stub)", "[Why?](1-why.md)").replace("[How?](stub)", "[How?](2-how.md)") +
+                         "\ncommit " + subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True))
 
     @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
     def test_acp_runs_in_the_first_available_context_root(self):
