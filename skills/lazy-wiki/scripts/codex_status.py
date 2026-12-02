@@ -2,10 +2,11 @@
 """Expose lazy-wiki server status to the Codex CLI footer over stdio MCP."""
 
 import json
-import os
-import re
 import sys
 from pathlib import Path
+
+from wiki_roots import storage_root
+from wiki_status import read_pidfile
 
 URI = "ui://lazy-wiki/status"
 TOOL = {
@@ -21,18 +22,12 @@ def server_status(cwd):
     """Use the displayed thread's workspace, not the MCP process's plugin directory."""
     if not cwd:
         return None
-    cwd = Path(cwd).resolve()
-    configured = os.environ.get("LAZY_WIKI_ROOT")
-    root = (cwd / Path(configured).expanduser() if configured else
-            Path.home() / ".lazy-wiki" / re.sub(r"[^A-Za-z0-9-]", "-", str(cwd)))
     try:
-        pid, url = (root / "server.pid").read_text().splitlines()[:2]
-        if int(pid) <= 0 or not re.fullmatch(r"http://127\.0\.0\.1:[0-9]+/", url):
-            return None
-        os.kill(int(pid), 0)
-    except (OSError, ValueError):
+        root = storage_root(Path(cwd).resolve())
+    except (OSError, RuntimeError, ValueError):
         return None
-    return url
+    current, _ = read_pidfile(root / "server.pid")
+    return current.url if current and current.is_alive() else None
 
 
 def render(state):

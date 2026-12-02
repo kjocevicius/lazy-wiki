@@ -36,12 +36,16 @@ def topic_title(topic):
 
 def links(md):
     """Same-folder page names a page links to, in order."""
-    out = []
-    for _, href in LINK.findall("\n".join(line for _, line in visible_lines(md))):
-        name = href.removeprefix("./")
-        if name.endswith(".md") and NAME.match(name := name.removesuffix(".md")) and name not in out:
-            out.append(name)
-    return out
+    return list(dict.fromkeys(name for _, name in page_links(md)))
+
+
+def page_links(md):
+    lines = md.splitlines(keepends=True)
+    for start, end in prose_ranges(lines):
+        for label, href in LINK.findall("".join(lines[start:end])):
+            name = href.removeprefix("./").removesuffix(".md")
+            if href.endswith(".md") and NAME.fullmatch(name):
+                yield label, name
 
 
 def is_stub(topic_dir, page):
@@ -54,8 +58,8 @@ def stub_source(path):
     for parent in sorted(path.parent.glob("*.md"), key=lambda p: (p.name != "index.md", p.name)):
         if parent == path or not NAME.fullmatch(parent.stem) or parent.is_symlink() or not parent.is_file():
             continue
-        for label, href in LINK.findall("\n".join(line for _, line in visible_lines(parent.read_text(errors="replace")))):
-            if href.removeprefix("./") == path.name:
+        for label, name in page_links(parent.read_text(errors="replace")):
+            if name == path.stem:
                 return parent, label
     return None
 
@@ -82,16 +86,29 @@ def page_tree(topic_dir, current, gen):
     return "\n".join(lines)
 
 
-def visible_lines(md):
+def prose_ranges(lines):
+    """Yield the half-open line ranges outside fenced code blocks."""
     fence = None
-    for i, line in enumerate(md.splitlines()):
-        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+    start = 0
+    for i, line in enumerate(lines):
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line.rstrip("\r\n"))
         if fence:
             if marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip():
                 fence = None
+                start = i + 1
         elif marker:
+            if start < i:
+                yield start, i
             fence = marker[1]
-        else:
+    if not fence and start < len(lines):
+        yield start, len(lines)
+
+
+def visible_lines(md):
+    lines = md.splitlines()
+    for start, end in prose_ranges(lines):
+        for i in range(start, end):
+            line = lines[i]
             yield i, line
 
 
@@ -134,15 +151,23 @@ def lint(md, *, published=False, initial=False):
     return out
 
 
-def new_page_name(topic_dir, text, reserved=()):
-    """Next free '<n>-<slug>' name in the topic, numbered after every written or linked page."""
-    names = {p.stem for p in topic_dir.glob("*.md")} | set(reserved)
+def next_page_number(topic_dir, reserved=()):
+    """Number after every written or linked page in the topic."""
+    names = set(reserved)
     for md in topic_dir.glob("*.md"):
+        names.add(md.stem)
         if NAME.fullmatch(md.stem) and md.is_file() and not md.is_symlink():
             names.update(links(md.read_text(errors="replace")))
-    n = max((int(m[1]) for x in names if (m := re.match(r"(\d+)-", x))), default=0) + 1
+    return max((int(m[1]) for x in names if (m := re.match(r"(\d+)-", x))), default=0) + 1
+
+
+def numbered_page_name(n, text):
     slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:40].strip("-") or "page"
     return f"{n}-{slug}"
+
+
+def new_page_name(topic_dir, text):
+    return numbered_page_name(next_page_number(topic_dir), text)
 
 
 def page_revision(path):
@@ -161,14 +186,16 @@ def publish(path, markdown, *, commit="unavailable", revision=None):
         if last and (footer := FOOTER.fullmatch(last[0])):
             commit = footer[1]
     lines = markdown.strip().splitlines()
-    reserved = set(links(markdown))
+    next_number = None
     deep = False
     for i, line in visible_lines(markdown.strip()):
         if line.startswith("## "):
             deep = line[3:].strip().lower() == "dig deeper"
         elif deep and (m := DEEP_LINK.fullmatch(line)) and m[2] == "stub":
-            name = new_page_name(path.parent, m[1], reserved)
-            reserved.add(name)
+            if next_number is None:
+                next_number = next_page_number(path.parent, links(markdown))
+            name = numbered_page_name(next_number, m[1])
+            next_number += 1
             lines[i] = line[:m.start(2)] + name + ".md" + line[m.end(2):]
         if i == len(lines) - 1 and FOOTER.fullmatch(line):
             lines.pop()
@@ -196,12 +223,13 @@ def publish(path, markdown, *, commit="unavailable", revision=None):
 def link_selection(md, sel, href):
     """Turn the first occurrence of selected text (outside code fences) into a link; None if not found."""
     pattern = re.compile(r"\s+".join(map(re.escape, sel.split())))
-    parts = re.split(r"(^```.*?^```[^\n]*$)", md, flags=re.S | re.M)  # odd indexes are fenced blocks
-    for i in range(0, len(parts), 2):
-        m = pattern.search(parts[i])
+    lines = md.splitlines(keepends=True)
+    for start, end in prose_ranges(lines):
+        prose = "".join(lines[start:end])
+        m = pattern.search(prose)
         if m and not re.search(r"[\[\]`]", m[0]):  # don't nest links or split inline code
-            parts[i] = f"{parts[i][:m.start()]}[{m[0]}]({href}){parts[i][m.end():]}"
-            return "".join(parts)
+            linked = f"{prose[:m.start()]}[{m[0]}]({href}){prose[m.end():]}"
+            return "".join(lines[:start]) + linked + "".join(lines[end:])
     return None
 
 

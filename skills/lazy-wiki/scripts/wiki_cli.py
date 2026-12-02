@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 
 from pages import FOOTER, checked_page, page_revision, publish, stub_source, topic_dirs, topic_title
+from wiki_request import PageRequest
 from wiki_roots import can_generate, check_not_tracked, default_root, migrate, prepare_store, related_stores, storage_root, workspace_commit
 from wiki_status import server_status, source_drift
 
@@ -48,35 +49,26 @@ def resolve_path(root, workspace, target):
 
 
 def resolve_request(root, workspace, request):
-    request = re.sub(r"^(?:\[lazy-wiki\]|LAZYWIKI)\s+", "", request.strip())
-    match = re.fullmatch(r"(generate|change) (.+?\.md)(?=$|:| \((?:question from |explain ))(.*)", request, re.S)
-    if not match:
-        raise ValueError("Expected a generate or change request; for a pasted path, use 'change <path>: <instruction>'.")
-    action, target, suffix = match.groups()
-    path = resolve_path(root, workspace, target)
+    request = PageRequest.parse(request)
+    path = resolve_path(root, workspace, request.path)
+    action = "change" if request.kind == "change" else "generate"
     result = {"action": action, "path": path, "notes": notes_path(path)}
     if action == "change":
-        if not path.is_file() or not suffix.startswith(":") or not suffix[1:].strip():
-            raise ValueError("Expected an existing page and a change instruction.")
-        return {**result, "instruction": suffix[1:].strip(), "revision": page_revision(path)}
+        if not path.is_file():
+            raise ValueError("Expected an existing page to change.")
+        return {**result, "instruction": request.text, "revision": page_revision(path)}
     if path.is_file():
         return {**result, "already_written": True}
     source = stub_source(path)
     if not source or path.exists():
         raise ValueError("Expected a missing page linked from an existing page.")
     parent, question = source
-    if suffix:
-        ask = re.fullmatch(r" \(question from ([^/]+?\.md): (.+)\)", suffix, re.S)
-        explain = re.fullmatch(r' \(explain "(.+)" as used in ([^/]+?\.md)\)', suffix, re.S)
-        if ask or explain:
-            name, question = ask.groups() if ask else (explain[2], f'Explain "{explain[1]}"')
-            candidate = checked_page(path.parent.parent, path.parent.name, Path(name).stem)
-            if candidate is None or not candidate.is_file():
-                raise ValueError("Request parent is not an existing page in this topic.")
-            parent = candidate
-        else:
-            raise ValueError("Invalid generate request suffix.")
-    return {**result, "parent": parent, "question": question, "needs_parent_context": bool(suffix and explain),
+    if request.parent:
+        parent = checked_page(path.parent.parent, path.parent.name, Path(request.parent).stem)
+        if parent is None or not parent.is_file():
+            raise ValueError("Request parent is not an existing page in this topic.")
+        question = request.question
+    return {**result, "parent": parent, "question": question, "needs_parent_context": request.kind == "explain",
             "commit": workspace_commit(workspace), "draft": draft_path(path)}
 
 

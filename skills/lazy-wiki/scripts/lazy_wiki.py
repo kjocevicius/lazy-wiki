@@ -26,7 +26,9 @@ import agent
 from acp_writer import COMMANDS, DRAFT_LIMIT, Writer
 from agent import log, notify, open_viewer, wake_mode
 from pages import NAME, add_dig_deeper, checked_page, is_stub, links, lint, link_selection, new_page_name, page_tree, topic_dirs, topic_title
+from wiki_request import PageRequest
 from wiki_roots import active_context, can_generate, default_root, prepare_store, related_stores, storage_root
+from wiki_status import read_pidfile
 
 REWAKE_S = 300  # re-send a request if the page still doesn't exist after this long
 
@@ -35,7 +37,7 @@ RELATED = {}
 CONTEXT_ROOTS = ()
 LAUNCH_WORKSPACE = Path()
 URL = ""
-pending: dict[str, float] = {}
+pending: dict[str, tuple[PageRequest, float]] = {}
 drafts: dict[str, str] = {}
 failures: dict[str, str] = {}
 permissions = {}
@@ -67,12 +69,34 @@ DRAFT = (WEB / "draft.js").read_text()
 SEARCH = (WEB / "search.js").read_text()
 
 
-def start_generation(path, instruction="", store_key=""):
+def wake_generation(path, request=None):
+    """Send a chat request, or retry a pending one without losing its context."""
+    if writer:
+        return None
     key = str(path)
     with lock:
+        now = time.monotonic()
+        previous = pending.get(key)
+        if previous:
+            request, since = previous
+            if now - since <= REWAKE_S:
+                return previous
+        if request is None or path.exists():
+            return previous or (request, now)
+        pending[key] = (request, now)
+    notify(request.message())
+    return request, now
+
+
+def start_generation(request, store_key="", *, retry=False):
+    path = request.path
+    key = str(path)
+    with lock:
+        if retry and key in failures:
+            _, request = failures.pop(key)
         if key in pending or key in failures or path.exists():
             return
-        pending[key] = time.time()
+        pending[key] = (request, time.monotonic())
         drafts[key] = ""
 
     def update(markdown):
@@ -85,7 +109,7 @@ def start_generation(path, instruction="", store_key=""):
             pending.pop(key, None)
             drafts.pop(key, None)
             if error and not path.is_file():
-                failures[key] = error
+                failures[key] = (error, request)
 
     async def permission(title, details, options):
         request = secrets.token_urlsafe(12)
@@ -104,7 +128,7 @@ def start_generation(path, instruction="", store_key=""):
     if workspace is None:
         done("No context root is available.")
     else:
-        writer.submit(path, instruction, update, done, permission, workspace)
+        writer.submit(request, update, done, permission, workspace)
 
 
 def read_live_drafts():
@@ -231,8 +255,7 @@ class Handler(BaseHTTPRequestHandler):
             path = self.action_path(form)
             if path is None or (not path.is_file() and not self.valid_stub(path)):
                 return self.not_found()
-            with lock:
-                failures.pop(str(path), None)
+            start_generation(PageRequest(path), form.get("store", ""), retry=True)
             location = topic_url(form.get("store", ""), form["topic"]) + path.name
             return self.reply(303, "", [("Location", location)])
         if self.path != "/_stop":
@@ -250,14 +273,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400, "bad request", ctype="text/plain")
         result = {}
         if kind == "change":
-            msg = f"change {path}: {text}"
+            msg = PageRequest(path, kind, text).message()
+            notify(msg)
         else:
-            msg, href = self.link_new_page(path, kind, text)
-            result["go"] = topic_url(form.get("store", ""), form["topic"]) + href
+            request = self.link_new_page(path, kind, text)
+            result["go"] = topic_url(form.get("store", ""), form["topic"]) + request.path.name
             if writer:
-                start_generation(path.parent / href, f"{kind} from {path.name}: {text}", form.get("store", ""))
+                start_generation(request, form.get("store", ""))
                 return self.reply(200, json.dumps(result), ctype="application/json")
-        notify(msg)
+            wake_generation(request.path, request)
+            msg = request.message()
         if agent.MODE == "none":
             result.update(manual=True, msg=f"[lazy-wiki] {msg}")
         elif agent_name == "OpenCode" and kind == "change":
@@ -265,22 +290,17 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200, json.dumps(result), ctype="application/json")
 
     def link_new_page(self, path, kind, text):
-        """Link a not-yet-written page from `path` and mark it pending; returns (request, href)."""
+        """Link a not-yet-written page from `path` and describe the request."""
         name = new_page_name(path.parent, text)
         new, href = path.parent / f"{name}.md", f"{name}.md"
         md = path.read_text(errors="replace")
         label = text.replace("[", "(").replace("]", ")")
         if kind == "explain":
-            msg = f'generate {new} (explain "{text}" as used in {path.name})'
             md = link_selection(md, text, href) or add_dig_deeper(md, f"Explain: {label}", href)
         else:
-            msg = f"generate {new} (question from {path.name}: {text})"
             md = add_dig_deeper(md, label, href)
         path.write_text(md)
-        if not writer:
-            with lock:
-                pending[str(new)] = time.time()  # so opening the new page doesn't send a second request
-        return msg, href
+        return PageRequest(new, kind, text, path.name)
 
     def do_GET(self):
         raw, _, query = self.path.partition("?")
@@ -313,18 +333,13 @@ class Handler(BaseHTTPRequestHandler):
         path = checked_page(store, topic, page)
         if path is None:
             return self.not_found()
+        writable = store_writable(store_key, roots)
         if query == "ready":
             if not path.is_file() and not self.valid_stub(path):
                 return self.not_found()
-            with lock:
-                since = pending.get(str(path))
-                resend = not path.is_file() and since is not None and time.time() - since > REWAKE_S
-                if resend:
-                    pending[str(path)] = time.time()
-            if resend:
-                notify(f"generate {path}")
+            if writable:
+                wake_generation(path)
             return self.reply(200, "ready" if path.is_file() else "waiting", [("Cache-Control", "no-store")], ctype="text/plain")
-        writable = store_writable(store_key, roots)
         if query == "draft" and writable and (writer or stream_stdin):
             if not path.is_file() and not self.valid_stub(path):
                 return self.not_found()
@@ -393,18 +408,14 @@ class Handler(BaseHTTPRequestHandler):
     def draft_status(self, path):
         key = str(path)
         with lock:
-            error = failures.get(key, "")
+            error, _ = failures.get(key, ("", None))
             draft = drafts.get(key, "")
             state = "ready" if path.is_file() else "failed" if error else "generating"
             requests = [{"id": request, "title": title, "details": details, "options": options}
                         for request, (title, details, options, decision) in permissions.get(key, {}).items()
                         if not decision.done()]
-            resend = (stream_stdin and state == "generating" and key in pending
-                      and time.time() - pending[key] > REWAKE_S)
-            if resend:
-                pending[key] = time.time()
-        if resend:
-            notify(f"generate {path}")
+        if stream_stdin and state == "generating":
+            wake_generation(path)
         self.reply(200, json.dumps({"state": state, "draft": draft, "error": error, "permissions": requests}),
                    [("Cache-Control", "no-store")], ctype="application/json")
 
@@ -472,20 +483,14 @@ class Handler(BaseHTTPRequestHandler):
     def get_stub(self, topic, page, path, store_key):
         """A linked page that isn't written yet: request it from the agent (again after REWAKE_S) and show a waiting page."""
         if writer:
-            start_generation(path, store_key=store_key)
+            start_generation(PageRequest(path), store_key)
             return self.draft_page(topic, page, path, store_key)
-        with lock:
-            since = pending.get(str(path))
-            send = since is None or time.time() - since > REWAKE_S
-            if send:
-                since = pending[str(path)] = time.time()
-        if send:
-            notify(f"generate {path}")
-        request = f"[lazy-wiki] generate {path}"
+        request, since = wake_generation(path, PageRequest(path))
+        request = f"[lazy-wiki] {request.message()}"
         if stream_stdin:
             return self.draft_page(topic, page, path, store_key, copy=("Copy request", request))
         hint = (f"No agent connection: click Copy request and paste it into the agent chat:\n{request}" if agent.MODE == "none"
-                else f"Requested from the agent {int(time.time() - since)} s ago. "
+                else f"Requested from the agent {int(time.monotonic() - since)} s ago. "
                      f"Re-sent every {REWAKE_S // 60} min; if nothing comes, Copy request and paste it into the agent chat.")
         self.reply(202, doc(f"generating {page}", html.escape(
             f"Generating `{topic}/{page}.md`\n\n{hint}\n\nThis page checks every 3 s and reloads when the page is ready."),
@@ -519,13 +524,10 @@ def migrate_local_docs():
 def write_pidfile(pidfile):
     """Record this server so a later session can find and stop it; note a server that is still running."""
     previous = ""
-    try:  # a server still running keeps sending its browser's requests to its own session
-        old_pid, old_url = pidfile.read_text().split("\n")[:2]
-        os.kill(int(old_pid), 0)
-        previous = f"previous {old_pid} {old_url}\n"
-        log(f"another server is still running: pid {old_pid} {old_url}")
-    except (OSError, ValueError):
-        pass
+    old, _ = read_pidfile(pidfile)
+    if old and old.is_alive():
+        previous = f"previous {old.pid} {old.url}\n"
+        log(f"another server is still running: pid {old.pid} {old.url}")
     pidfile.write_text(f"{os.getpid()}\n{URL}\n{previous}")
 
 
@@ -602,8 +604,9 @@ def main():
     finally:
         if writer:
             writer.close()
-        if pidfile.is_file() and pidfile.read_text().startswith(f"{os.getpid()}\n"):  # another server may own it now
-            pidfile.unlink()
+        current, _ = read_pidfile(pidfile)
+        if current and current.pid == os.getpid():  # another server may own it now
+            pidfile.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

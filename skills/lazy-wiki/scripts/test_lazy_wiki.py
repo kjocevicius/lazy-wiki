@@ -22,7 +22,7 @@ from unittest.mock import patch
 import codex_status
 import agent
 import lazy_wiki
-from pages import publish
+from pages import link_selection, publish
 
 DEPTH = "\n## Details\n1. Evidence.\n\n## Dig deeper\n1. [Why?](stub)\n2. [How?](stub)\n"
 
@@ -226,13 +226,17 @@ for line in sys.stdin:
         self.assertIn("recovery", result)
         self.assertIn("Clarify the flow", result["recovery"])
 
-    def start(self, *args, env=ENV, context_roots=None):
+    def start(self, *args, env=ENV, context_roots=None, immediate_rewake=False):
         self.root = Path(tempfile.mkdtemp())
         (self.root / "t").mkdir()
         (self.root / "t" / "index.md").write_text("# T\n[deeper](a.md) [ext](https://x.dev)\n")
         if context_roots:
             (self.root / "metadata.json").write_text(json.dumps({"context-roots": [str(root) for root in context_roots]}))
-        p = subprocess.Popen([sys.executable, SCRIPT, "--root", self.root, "--no-open", *args], env=env, text=True,
+        entry = [SCRIPT]
+        if immediate_rewake:
+            entry = ["-c", f"import sys; sys.path.insert(0, {str(SCRIPT.parent)!r}); "
+                     "import lazy_wiki; lazy_wiki.REWAKE_S = 0; lazy_wiki.main()"]
+        p = subprocess.Popen([sys.executable, *entry, "--root", self.root, "--no-open", *args], env=env, text=True,
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(p.communicate)  # runs after kill: reaps and closes pipes
         self.addCleanup(p.kill)
@@ -284,6 +288,26 @@ for line in sys.stdin:
         self.assertEqual(get(self.url + "t/a.md?ready"), (200, "ready"))
         p.terminate()
         self.assertEqual(p.communicate(timeout=5)[0], "")
+
+    def test_polls_resend_the_original_explain_request(self):
+        p = self.start("--notify-stdout", "--stream-stdin", immediate_rewake=True)
+        body = get(self.url + "t/")[1]
+        token = re.search(r'"token": "([^"]+)"', body)[1]
+        form = urllib.parse.urlencode({"token": token, "topic": "t", "page": "index", "kind": "explain",
+                                       "text": 'a "quoted" phrase'}).encode()
+        with urllib.request.urlopen(urllib.request.Request(self.url + "_act", data=form)) as response:
+            route = json.load(response)["go"].lstrip("/")
+        self.assertEqual(get(self.url + route + "?ready"), (200, "waiting"))
+        self.assertEqual(get(self.url + route + "?draft")[0], 200)
+        p.terminate()
+        requests = p.communicate(timeout=5)[0].splitlines()
+        self.assertEqual(len(requests), 3)
+        self.assertIn('explain "a "quoted" phrase" as used in index.md', requests[0])
+        self.assertEqual(requests[1:], [requests[0], requests[0]])
+
+    def test_link_selection_skips_tilde_fences(self):
+        self.assertEqual(link_selection("~~~text\nphrase\n~~~\n\nphrase\n", "phrase", "1.md"),
+                         "~~~text\nphrase\n~~~\n\n[phrase](1.md)\n")
 
     def test_search_saved_pages(self):
         self.start()
@@ -702,9 +726,10 @@ class CodexStatus(unittest.TestCase):
             pidfile = root / "server.pid"
             pidfile.write_text(f"{os.getpid()}\nhttp://127.0.0.1:12345/\n")
             self.assertEqual(codex_status.server_status(cwd), "http://127.0.0.1:12345/")
-            with patch.object(codex_status.os, "kill", side_effect=ProcessLookupError):
+            with patch("wiki_status.os.kill", side_effect=ProcessLookupError):
                 self.assertIsNone(codex_status.server_status(cwd))
-            for content in ("broken", "0\nhttp://127.0.0.1:12345/", f"{os.getpid()}\nhttps://example.com/"):
+            for content in ("broken", "0\nhttp://127.0.0.1:12345/", f"{os.getpid()}\nhttps://example.com/",
+                            f"{os.getpid()}\nhttp://127.0.0.1:65536/"):
                 pidfile.write_text(content)
                 self.assertIsNone(codex_status.server_status(cwd))
 

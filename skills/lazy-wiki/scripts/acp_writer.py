@@ -25,14 +25,19 @@ PAGE_START = re.compile(r"(?m)^# ")
 FORMAT = Path(__file__).resolve().parents[1] / "references" / "page-format.md"
 
 
-def page_prompt(path, instruction):
+def page_prompt(request):
     """Use the originating link and the topic's notes as research context."""
+    path = request.path
     sections = [
         f"Research the linked wiki page {path.name} in the current repository.",
-        instruction,
         "Use these lazy-wiki page format rules:\n" + FORMAT.read_text(),
     ]
-    if source := stub_source(path):
+    if request.parent:
+        sections.append(request.question)
+        parent = path.with_name(request.parent)
+        if parent.is_file() and not parent.is_symlink():
+            sections.append(f"Parent page {parent.name}:\n\n{parent.read_text(errors='replace')}")
+    elif source := stub_source(path):
         parent, label = source
         sections.append(f"Link text in {parent.name}: {label}\n\n{parent.read_text(errors='replace')}")
     notes = path.parent / "_notes.md"
@@ -90,8 +95,8 @@ class Writer:
         self.thread.start()
         self.active = asyncio.Lock()
 
-    def submit(self, path, instruction, update, done, permission, workspace):
-        future = asyncio.run_coroutine_threadsafe(self.generate(path, instruction, update, permission, workspace), self.loop)
+    def submit(self, request, update, done, permission, workspace):
+        future = asyncio.run_coroutine_threadsafe(self.generate(request, update, permission, workspace), self.loop)
 
         def finish(result):
             try:
@@ -105,17 +110,17 @@ class Writer:
 
         future.add_done_callback(finish)
 
-    async def generate(self, path, instruction, update, permission, workspace):
+    async def generate(self, request, update, permission, workspace):
         async with self.active:
-            if path.exists():
+            if request.path.exists():
                 return
-            await asyncio.wait_for(self.write_page(path, instruction, update, permission, workspace), TIMEOUT)
+            await asyncio.wait_for(self.write_page(request, update, permission, workspace), TIMEOUT)
 
-    async def write_page(self, path, instruction, update, permission, workspace):
+    async def write_page(self, request, update, permission, workspace):
         commit = workspace_commit(workspace)
         with tempfile.TemporaryDirectory(prefix="lazy-wiki-") as folder:
             staged = Path(folder) / "page.md"
-            prompt = page_prompt(path, instruction)
+            prompt = page_prompt(request)
             if self.completion_only:
                 prompt += f"\n\nWrite the complete Markdown to {staged}. Leave the wiki files alone."
             else:
@@ -144,7 +149,7 @@ class Writer:
                     if match is None:
                         raise ValueError("No Markdown page arrived. Check the agent login or try completion-only mode.")
                     markdown = client.markdown[match.start():]
-            publish(path, markdown, commit=commit)
+            publish(request.path, markdown, commit=commit)
 
     def close(self):
         async def shutdown():

@@ -2,26 +2,61 @@
 
 import http.client
 import json
+import os
 import re
 import subprocess
 import time
+from dataclasses import dataclass
 from urllib.parse import urlencode
 
 from pages import FOOTER, NAME, checked_page
 
 
-def probe(pid, url, topic=""):
-    match = re.fullmatch(r"http://127\.0\.0\.1:(\d{1,5})/", url)
-    if not match or not 1 <= int(match[1]) <= 65535 or pid <= 0:
+@dataclass(frozen=True)
+class ServerAddress:
+    pid: int
+    port: int
+
+    @property
+    def url(self):
+        return f"http://127.0.0.1:{self.port}/"
+
+    @classmethod
+    def parse(cls, pid, url):
+        match = re.fullmatch(r"http://127\.0\.0\.1:([0-9]{1,5})/", url)
+        if match and 1 <= int(match[1]) <= 65535 and re.fullmatch(r"[0-9]{1,10}", pid) and int(pid) > 0:
+            return cls(int(pid), int(match[1]))
         return None
-    conn = http.client.HTTPConnection("127.0.0.1", int(match[1]), timeout=0.5)
+
+    def is_alive(self):
+        try:
+            os.kill(self.pid, 0)
+        except (OSError, OverflowError):
+            return False
+        return True
+
+
+def read_pidfile(path):
+    """Return the current and optional previous server addresses."""
+    try:
+        pid, url, *rest = path.read_text().splitlines()
+    except (OSError, ValueError):
+        return None, None
+    previous = None
+    if rest and (old := re.fullmatch(r"previous ([0-9]+) (\S+)", rest[0])):
+        previous = ServerAddress.parse(*old.groups())
+    return ServerAddress.parse(pid, url), previous
+
+
+def probe(address, topic=""):
+    conn = http.client.HTTPConnection("127.0.0.1", address.port, timeout=0.5)
     try:
         conn.request("GET", "/_status" + ("?" + urlencode({"topic": topic}) if topic else ""))
         response = conn.getresponse()
         if response.status == 200 and response.headers.get_content_type() == "application/json":
             data = json.loads(response.read(4096))
-            if isinstance(data, dict) and data.get("pid") == pid and data.get("wake") in ("stdout", "codex", "hc", "none", "acp"):
-                return {"pid": pid, "wake": data["wake"], "url": url + (f"{topic}/" if topic else "")}
+            if isinstance(data, dict) and data.get("pid") == address.pid and data.get("wake") in ("stdout", "codex", "hc", "none", "acp"):
+                return {"pid": address.pid, "wake": data["wake"], "url": address.url + (f"{topic}/" if topic else "")}
     except (OSError, ValueError, http.client.HTTPException):
         pass
     finally:
@@ -34,14 +69,11 @@ def server_status(root, topic="", pid=None, wait=0):
         raise ValueError("Invalid topic name.")
     deadline = time.monotonic() + wait
     while True:
-        try:
-            current, url, *rest = (root / "server.pid").read_text().splitlines()
-            if (pid is None or pid == int(current)) and (ready := probe(int(current), url, topic)):
-                if rest and (old := re.fullmatch(r"previous ([0-9]+) (\S+)", rest[0])):
-                    ready["previous"] = probe(int(old[1]), old[2])
-                return ready
-        except (OSError, ValueError):
-            pass
+        current, previous = read_pidfile(root / "server.pid")
+        if current and (pid is None or pid == current.pid) and (ready := probe(current, topic)):
+            if previous:
+                ready["previous"] = probe(previous)
+            return ready
         if time.monotonic() >= deadline:
             return None
         time.sleep(0.1)
