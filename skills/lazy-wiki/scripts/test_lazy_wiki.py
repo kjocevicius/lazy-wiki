@@ -6,10 +6,12 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import unittest
 import urllib.error
 import urllib.parse
@@ -45,6 +47,64 @@ def server_url(process):
 
 
 class LazyWiki(unittest.TestCase):
+    @unittest.skipUnless((SCRIPT.parents[3] / "mise.toml").is_file(), "mise config not available in skill-only install")
+    def test_standalone_python_matches_managed_runtime(self):
+        entry = SCRIPT.with_name("acp_server.py")
+        metadata = entry.read_text().split("# /// script\n", 1)[1].split("# ///\n", 1)[0]
+        script = tomllib.loads("\n".join(line.removeprefix("# ") for line in metadata.splitlines()))
+        mise = tomllib.loads((SCRIPT.parents[3] / "mise.toml").read_text())
+        self.assertEqual(script["requires-python"], f'=={mise["tools"]["python"]}')
+
+    def test_missing_acp_sdk_explains_uv_entry_point(self):
+        with tempfile.TemporaryDirectory() as root:
+            result = subprocess.run([sys.executable, "-S", str(SCRIPT), "--root", root, "--no-open", "--acp-command", shlex.quote(sys.executable)], cwd=root, env=ENV, capture_output=True, text=True, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("uv run --locked --script", result.stderr)
+            self.assertIn("acp_server.py", result.stderr)
+
+    @unittest.skipUnless(shutil.which("uv"), "uv is unavailable")
+    def test_installed_skill_can_start_acp_with_locked_uv_dependencies(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            skill = base / "installed-skill"
+            shutil.copytree(SCRIPT.parent.parent, skill, ignore=shutil.ignore_patterns("__pycache__"))
+            entry = skill / "scripts" / "acp_server.py"
+            self.assertTrue(entry.is_file(), "installed skill must include the uv ACP entry point")
+            root = base / "wiki"
+            (root / "topic").mkdir(parents=True)
+            (root / "topic" / "index.md").write_text("# Topic\n[detail](detail.md)\n")
+            adapter = base / "adapter.py"
+            adapter.write_text('''import json, sys
+for line in sys.stdin:
+    request = json.loads(line)
+    if "id" not in request: continue
+    method = request["method"]
+    if method == "initialize": result = {"protocolVersion": request["params"]["protocolVersion"]}
+    elif method == "session/new": result = {"sessionId": "test"}
+    elif method == "session/prompt":
+        print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "test", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "# Detail\\n\\n## Answer\\nA page.\\n"}}}}), flush=True)
+        result = {"stopReason": "end_turn"}
+    else: result = {}
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+''')
+            env = {**ENV, "UV_OFFLINE": "1", "UV_PYTHON": sys.executable}
+            process = subprocess.Popen(["uv", "run", "--locked", "--script", str(entry), "--root", str(root), "--no-open", "--acp-command", shlex.join([sys.executable, str(adapter)])], cwd=base, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                url = server_url(process)
+                self.assertEqual(get(url + "topic/detail.md")[0], 202)
+                for _ in range(160):
+                    state = json.loads(get(url + "topic/detail.md?draft")[1])
+                    if state["state"] != "generating": break
+                    time.sleep(0.05)
+                self.assertEqual(state["state"], "ready", state.get("error"))
+                self.assertEqual((root / "topic" / "detail.md").read_text(), "# Detail\n\n## Answer\nA page.\n")
+            finally:
+                process.terminate()
+                try: process.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.communicate()
+
     def test_opencode_acp_is_available_by_name(self):
         from acp_writer import COMMANDS
         self.assertIn("opencode", COMMANDS)

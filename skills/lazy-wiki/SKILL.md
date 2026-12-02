@@ -52,7 +52,9 @@ Link to missing page = stub; server generates only linked stubs, so targets are 
 
 ## 3. Start server (opens browser)
 
-Script: `<this-skill>/scripts/lazy_wiki.py` (stdlib only; `<this-skill>` = this file's dir). Run from repo root after writing `index.md`; serves `<root>` on `127.0.0.1`, free port; one per session, all repo topics. Opens `<URL><topic>/` in a terminal-browser beside you (herdr: split of your own pane), else default browser.
+Script: `<this-skill>/scripts/lazy_wiki.py` (`<this-skill>` = this file's dir). Run from repo root after writing `index.md`; serves `<root>` on `127.0.0.1`, free port; one per session, all repo topics. Opens `<URL><topic>/` in a terminal-browser beside you (herdr: split of your own pane), else default browser.
+
+Standalone ACP mode: `uv run --locked --script <this-skill>/scripts/acp_server.py --acp <agent> --topic <topic>`. Agent choices: `pi`, `omp`, `claude`, `codex`, `cursor`, `opencode`.
 
 Tool `lazy_wiki_start` available (pi/omp extension or OpenCode plugin): call it with the topic; requests arrive as `LAZYWIKI <request>` follow-ups. Claude Code: see `references/claude.md`. Cursor: see `references/cursor.md`. omp without the extension: see `references/omp.md`.
 

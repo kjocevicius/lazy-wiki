@@ -66,6 +66,9 @@ create `.venv` with the optional ACP SDK and `package-lock.json` to install the
 OpenCode plugin's JavaScript dependency. Use `mise exec -- <command>` to run
 other commands with those tool versions. The ordinary session-based page server
 uses only Python's standard library; the ACP SDK is needed for standalone mode.
+The standalone skill's `acp_server.py` carries its own uv script lock, so it can
+also run without this checkout's `.venv`. When updating ACP dependencies, refresh
+both `uv.lock` and `skills/lazy-wiki/scripts/acp_server.py.lock`.
 
 Agent plugins can be launched from other repositories, where this checkout's
 mise configuration is not active. Those agents still need Python 3.12 or later
@@ -97,7 +100,7 @@ claude plugin install lazy-wiki@lazy-wiki
 
 Dev: `claude --plugin-dir ~/code/lazy-wiki`
 
-Bump `version` in `.claude-plugin/plugin.json` with every change: installs are cached per version (cache path `plugins/cache/lazy-wiki/lazy-wiki/<version>/`).
+Claude caches installs per version (cache path `plugins/cache/lazy-wiki/lazy-wiki/<version>/`); bump the plugin version when releasing an update.
 
 ### Codex
 
@@ -117,7 +120,7 @@ The server uses the inherited `CODEX_THREAD_ID` to deliver browser requests to t
 If delivery fails, copy the request from the browser into chat.
 
 Update with `codex plugin marketplace upgrade lazy-wiki`, then `codex plugin add lazy-wiki@lazy-wiki`.
-When changing shared files, bump the Claude, Codex, and Cursor plugin manifests to the same version.
+When releasing shared changes, keep the Claude, Codex, and Cursor plugin manifests at the same version.
 
 #### Server status and URL
 
@@ -173,13 +176,19 @@ OpenCode 2.x uses a different plugin API and is not supported by this plugin.
 
 ## Open a wiki without the original chat
 
-After running the managed setup above, run this from the repository the wiki
-documents, substituting the path to your lazy-wiki checkout:
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) or make the
+mise-managed uv available on your `PATH`. From the repository the wiki documents,
+run this with the path to the installed lazy-wiki skill (or the skill in a checkout):
 
 ```bash
-/path/to/lazy-wiki/.venv/bin/python \
-  /path/to/lazy-wiki/skills/lazy-wiki/scripts/lazy_wiki.py --acp omp --topic my-topic
+uv run --locked --script \
+  /path/to/installed/lazy-wiki/scripts/acp_server.py --acp omp --topic my-topic
 ```
+
+uv selects Python and installs the script's locked ACP dependencies into an
+isolated environment. It may download them on first use; subsequent runs can use
+its cache. For a checkout, the script is under `skills/lazy-wiki/scripts/`.
+The existing wiki topic must already have an `index.md` page.
 
 Select an installed agent or adapter for `--acp`.
 

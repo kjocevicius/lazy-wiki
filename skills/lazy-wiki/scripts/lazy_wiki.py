@@ -592,7 +592,8 @@ def main():
             writer = Writer(command, args.acp_completion_only)
             agent_name = AGENT_NAMES.get(args.acp or args.agent) or Path(command[0]).name
         except ImportError:
-            sys.exit("lazy-wiki: install the optional ACP SDK with python3 -m pip install 'agent-client-protocol>=1,<2'")
+            entry = shlex.quote(str(Path(__file__).with_name("acp_server.py")))
+            sys.exit(f"lazy-wiki: ACP SDK unavailable; use uv run --locked --script {entry} with the same options")
         except (OSError, KeyError, TypeError, ValueError) as error:
             sys.exit(f"lazy-wiki: {error}")
         agent.MODE = "none"
