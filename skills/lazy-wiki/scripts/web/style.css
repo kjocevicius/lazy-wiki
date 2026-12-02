@@ -1,6 +1,7 @@
 :root{color-scheme:dark}
 body{background:#0d1117;color:#e6edf3;font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;max-width:860px;margin:0 auto;padding:24px}
 a{color:#4493f8}
+article a[data-state]::after{content:" (" attr(data-state) ")";color:#b1bac4;font-size:.85em}
 h1,h2{border-bottom:1px solid #30363d;padding-bottom:.3em}
 code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;background:#161b22;border-radius:6px}
 code{padding:.2em .4em;font-size:85%}

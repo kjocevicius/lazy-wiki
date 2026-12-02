@@ -24,7 +24,7 @@ from urllib.parse import parse_qs
 import agent
 from acp_writer import COMMANDS, DRAFT_LIMIT, Writer
 from agent import log, notify, open_viewer, wake_mode
-from pages import NAME, add_dig_deeper, is_stub, lint, link_selection, new_page_name, page_tree
+from pages import NAME, add_dig_deeper, is_stub, links, lint, link_selection, new_page_name, page_tree
 from wiki_roots import active_context, migrate, related_stores
 
 REWAKE_S = 300  # re-send a request if the page still doesn't exist after this long
@@ -158,7 +158,7 @@ def topic_url(key, topic):
 
 
 def doc(title, body, refresh=False, markdown=False, mtime=None, copy=None, page=None, warnings=(), nav="", topics=False,
-        store_key=""):
+        store_key="", stubs=None):
     """page: (topic, name) of a written page; adds the ask box, selection button and limit banner."""
     meta = ('<noscript><meta http-equiv="refresh" content="3"></noscript>'
             '<script>setInterval(() => { if (!sessionStorage.getItem("lazy-wiki-handoff")) location.reload(); }, 3000);</script>' if refresh else "")
@@ -177,7 +177,7 @@ def doc(title, body, refresh=False, markdown=False, mtime=None, copy=None, page=
     context_label = f'<span id="context-root">Context root <code>{html.escape(str(context) if context else "Unavailable")}</code></span>'
     return (f'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">{meta}<title>{html.escape(title)}</title>{STYLE}'
             f'<div id="bar">{context_label}{connection_indicator()}{copy}{STOP}</div>{banner}'
-            f'<pre id="md">{body}</pre>{f'<pre id="nav">{nav}</pre>' if nav else ""}{RENDER if markdown else ""}{LIVE.replace('__MTIME__', mtime) if mtime else ""}{HANDOFF}{extra}')
+            f'<pre id="md" data-stubs="{html.escape(json.dumps(stubs or {}), quote=True)}">{body}</pre>{f'<pre id="nav">{nav}</pre>' if nav else ""}{RENDER if markdown else ""}{LIVE.replace('__MTIME__', mtime) if mtime else ""}{HANDOFF}{extra}')
 
 
 def nav(topic_dir, page):
@@ -383,13 +383,19 @@ class Handler(BaseHTTPRequestHandler):
         # Any page in the topic changing, or a new request, reloads open pages, so the tree stays current.
         context = active_context(store_info(store_key)[1])
         context_version = hashlib.sha256(os.fsencode(context)).hexdigest()[:12] if context else "unavailable"
-        mtime = f"{max(p.stat().st_mtime_ns for p in topic_dir.glob('*.md'))}-{len(generating(topic_dir))}-{agent.MODE}-{context_version}"
+        md = path.read_text(errors="replace")
+        with lock:
+            stubs = {name: ("failed; retry" if str(topic_dir / f"{name}.md") in failures else
+                            "manual request" if not writer and agent.MODE == "none" else
+                            "awaiting agent" if str(topic_dir / f"{name}.md") in pending else "generate page")
+                     for name in links(md) if not (topic_dir / f"{name}.md").is_file()} if writable else {}
+        state_version = hashlib.sha256(json.dumps(stubs, sort_keys=True).encode()).hexdigest()[:12]
+        mtime = f"{max(p.stat().st_mtime_ns for p in topic_dir.glob('*.md'))}-{len(generating(topic_dir))}-{agent.MODE}-{context_version}-{state_version}"
         if query == "mtime":
             return self.reply(200, mtime, ctype="text/plain")
-        md = path.read_text(errors="replace")
         self.reply(200, doc(f"{topic}/{page}", html.escape(md), markdown=True, mtime=mtime, nav=nav(topic_dir, page),
                             copy=("Copy path", str(path)), page=(topic, page) if writable else None,
-                            warnings=lint(md) if writable else (), topics=not writable, store_key=store_key))
+                            warnings=lint(md) if writable else (), topics=not writable, store_key=store_key, stubs=stubs))
 
     def get_stub(self, topic, page, path, store_key):
         """A linked page that isn't written yet: request it from the agent (again after REWAKE_S) and show a waiting page."""

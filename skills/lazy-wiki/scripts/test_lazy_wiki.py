@@ -64,6 +64,7 @@ class LazyWiki(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertIn('name="viewport" content="width=device-width, initial-scale=1"', body)
         self.assertIn('title="Copy and paste requests into chat">Manual</span>', body)
+        self.assertIn('data-stubs="{&quot;a&quot;: &quot;manual request&quot;}"', body)
         self.assertEqual(get(self.url + "_marked.js")[0], 200)  # pages render with it
         code, body = get(self.url + "t/a.md")
         self.assertEqual(code, 202)
@@ -75,6 +76,7 @@ class LazyWiki(unittest.TestCase):
         (self.root / "u").mkdir()
         self.assertNotEqual(get(self.url + "?mtime")[1], before)  # topic list reloads on a new topic
         (self.root / "t" / "a.md").write_text("# A <b>\n")
+        self.assertNotIn('&quot;a&quot;', re.search(r'data-stubs="([^"]*)"', get(self.url + "t/")[1])[1])
         code, body = get(self.url + "t/a")
         self.assertEqual(code, 200)
         self.assertIn("# A &lt;b&gt;", body)
