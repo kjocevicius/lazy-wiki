@@ -17,7 +17,7 @@ const widget = (url: string, last = "") => [`wiki ● ${link(url)}${last}`];
 
 export default function (pi: ExtensionAPI) {
 	let child: ChildProcess | undefined;
-	let ready: Promise<string> | undefined;
+	let ready: Promise<{url: string; wake: string}> | undefined;
 
 	// pi throws when streaming without deliverAs; omp queues instead of starting a turn when deliverAs is set while idle.
 	const send = async (ctx: ExtensionContext, text: string) => {
@@ -35,7 +35,7 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	const start = (ctx: ExtensionContext, topic?: string) => {
-		const { promise, resolve, reject } = Promise.withResolvers<string>();
+		const { promise, resolve, reject } = Promise.withResolvers<{url: string; wake: string}>();
 		const host = "setInterval" in ctx && typeof ctx.setInterval === "function" ? "omp" : "pi";
 		const proc = spawn("python3", [SCRIPT, "--notify-stdout", "--stream-stdin", "--agent", host,
 			...(topic ? ["--topic", topic] : [])], {
@@ -52,11 +52,11 @@ export default function (pi: ExtensionAPI) {
 			ctx.ui.setWidget("lazy-wiki", widget(url, last));
 		};
 		createInterface({ input: proc.stderr! }).on("line", (line) => {
-			const m = /^lazy-wiki: url (\S+)/.exec(line);
+			const m = /^lazy-wiki: url (\S+) .* wake (\S+) pid \d+$/.exec(line);
 			if (!m) return void (lastErr = line);
 			url = m[1];
 			show();
-			resolve(url);
+			resolve({url, wake: m[2]});
 		});
 		createInterface({ input: proc.stdout! }).on("line", (line) => {
 			if (!line.startsWith("LAZYWIKI ")) return;
@@ -98,7 +98,7 @@ export default function (pi: ExtensionAPI) {
 		label: "lazy-wiki",
 		description:
 			"Start the lazy-wiki page server for this session (once) and open it in a browser. Returns the page URL. " +
-			"Browser requests then arrive as user messages 'LAZYWIKI <request>'; handle them as the lazy-wiki skill says.",
+			"Browser requests use ACP when available, otherwise they arrive as 'LAZYWIKI <request>' user messages.",
 		promptSnippet: "Start the lazy-wiki page server and open a topic in the browser",
 		loadMode: "essential", // omp hides new extension tools behind tool search otherwise
 		parameters: {
@@ -106,11 +106,11 @@ export default function (pi: ExtensionAPI) {
 			properties: { topic: { type: "string", description: "Topic dir under the lazy-wiki root to open (optional)" } },
 		},
 		async execute(_id: string, params: { topic?: string }, _signal: unknown, _onUpdate: unknown, ctx: ExtensionContext) {
-			const url = await (ready ??= start(ctx, params.topic));
+			const {url, wake} = await (ready ??= start(ctx, params.topic));
 			const page = params.topic ? `${url}${params.topic}/` : url;
 			return {
-				content: [{ type: "text", text: `lazy-wiki running: ${page}\nRequests arrive as 'LAZYWIKI <request>' user messages.` }],
-				details: { url: page },
+				content: [{ type: "text", text: `lazy-wiki running: ${page}\n${wake === "acp" ? "Browser requests use ACP." : "Requests arrive as 'LAZYWIKI <request>' user messages."}` }],
+				details: { url: page, wake },
 			};
 		},
 	});

@@ -27,7 +27,8 @@ from pages import link_selection, publish
 DEPTH = "\n## Details\n1. Evidence.\n\n## Dig deeper\n1. [Why?](stub)\n2. [How?](stub)\n"
 
 SCRIPT = Path(__file__).with_name("lazy_wiki.py")
-ENV = {k: v for k, v in os.environ.items() if k not in ("OMPCODE", "HC_TERMINAL_ID", "CODEX_THREAD_ID", "CURSOR_AGENT")}
+ENV = {k: v for k, v in os.environ.items() if k not in ("OMPCODE", "HC_TERMINAL_ID", "CODEX_THREAD_ID", "CURSOR_AGENT", "CLAUDECODE", "OPENCODE")}
+ENV["LAZY_WIKI_ACP"] = "off"
 
 
 def get(url):
@@ -49,6 +50,40 @@ def server_url(process):
 
 
 class LazyWiki(unittest.TestCase):
+    @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
+    def test_agent_launch_prefers_its_adapter_for_each_supported_host(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("pi-acp", "omp", "claude-agent-acp", "codex-acp", "agent", "opencode"):
+                (Path(folder) / name).symlink_to(sys.executable)
+            for host in ("pi", "omp", "claude", "codex", "cursor", "opencode"):
+                with self.subTest(host=host):
+                    p = self.start("--notify-stdout", "--agent", host, env={**ENV, "PATH": folder, "LAZY_WIKI_ACP": "auto"})
+                    self.assertEqual(json.loads(get(self.url + "_status")[1])["wake"], "acp")
+                    p.kill()
+                    p.wait(timeout=5)
+
+    def test_missing_auto_adapter_keeps_host_transport(self):
+        with tempfile.TemporaryDirectory() as folder:
+            p = self.start("--notify-stdout", "--agent", "opencode", env={**ENV, "PATH": folder, "LAZY_WIKI_ACP": "auto"})
+            self.assertEqual(get(self.url + "t/a.md")[0], 202)
+            p.terminate()
+            self.assertIn("LAZYWIKI generate", p.communicate(timeout=5)[0])
+
+    @unittest.skipUnless(shutil.which("uv"), "uv is unavailable")
+    def test_custom_adapter_bootstraps_the_locked_sdk_without_changing_server_pid(self):
+        with tempfile.TemporaryDirectory() as folder:
+            env = {**ENV, "UV_OFFLINE": "1", "UV_PYTHON": sys.executable, "LAZY_WIKI_ACP": "auto",
+                   "LAZY_WIKI_ACP_COMMAND": shlex.quote(sys.executable)}
+            env.pop("_LAZY_WIKI_BOOTSTRAPPED", None)
+            p = subprocess.Popen([sys.executable, "-S", SCRIPT, "--root", folder, "--no-open"],
+                                 env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                url = server_url(p)
+                self.assertEqual(json.loads(get(url + "_status")[1]), {"pid": p.pid, "wake": "acp"})
+            finally:
+                p.terminate()
+                p.communicate(timeout=10)
+
     def test_preflight_refuses_unignored_storage_before_creating_it(self):
         with tempfile.TemporaryDirectory() as folder:
             subprocess.run(["git", "init", "-q", folder], check=True)
@@ -160,7 +195,7 @@ class LazyWiki(unittest.TestCase):
 
     def test_missing_acp_sdk_explains_uv_entry_point(self):
         with tempfile.TemporaryDirectory() as root:
-            result = subprocess.run([sys.executable, "-S", str(SCRIPT), "--root", root, "--no-open", "--acp-command", shlex.quote(sys.executable)], cwd=root, env=ENV, capture_output=True, text=True, timeout=10)
+            result = subprocess.run([sys.executable, "-S", str(SCRIPT), "--root", root, "--no-open", "--acp-command", shlex.quote(sys.executable)], cwd=root, env={**ENV, "PATH": root}, capture_output=True, text=True, timeout=10)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("uv run --locked --script", result.stderr)
             self.assertIn("acp_server.py", result.stderr)
@@ -496,7 +531,7 @@ for line in sys.stdin:
         prompt = request["params"]["prompt"][0]["text"]
         with (folder / "calls").open("a") as log:
             log.write("prompt\n")
-        assert "Link text in index.md: deeper" in prompt
+        assert "Link text in index.md: deeper" in prompt or "Clarify the answer" in prompt
         if (folder / "permission").exists():
             params = {"sessionId": "test", "toolCall": {"toolCallId": "tool", "title": "Read fixture"},
                       "options": [{"optionId": "once", "kind": "allow_once", "name": "Allow once"}]}
@@ -526,6 +561,29 @@ for line in sys.stdin:
 """)
         self.start("--acp-command", shlex.join([sys.executable, str(script)]), *args, context_roots=context_roots)
         return folder
+
+    @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
+    def test_acp_change_page_keeps_saved_content_until_the_edit_finishes(self):
+        folder = self.start_acp()
+        page = self.root / "t" / "index.md"
+        original = page.read_text()
+        token = re.search(r'"token": "([^"]+)"', get(self.url + "t/")[1])[1]
+        form = urllib.parse.urlencode({"token": token, "topic": "t", "page": "index", "kind": "change",
+                                       "text": "Clarify the answer"}).encode()
+        with urllib.request.urlopen(urllib.request.Request(self.url + "_act", data=form)) as response:
+            self.assertEqual(json.load(response)["go"], "/t/index.md?edit")
+        self.assertEqual(get(self.url + "t/index.md?edit")[0], 202)
+        self.assertEqual(json.loads(get(self.url + "t/index.md?draft")[1])["state"], "generating")
+        self.assertEqual(get(self.url + "t/")[0], 200)
+        self.assertEqual(page.read_text(), original)
+        (folder / "finish").write_text("end_turn")
+        for _ in range(100):
+            state = json.loads(get(self.url + "t/index.md?draft")[1])
+            if state["state"] != "generating":
+                break
+            time.sleep(0.05)
+        self.assertEqual(state["state"], "ready", state["error"])
+        self.assertIn("This is the answer.", page.read_text())
 
     @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
     def test_acp_streams_once_and_only_saves_after_success(self):

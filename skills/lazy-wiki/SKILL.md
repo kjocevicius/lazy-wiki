@@ -29,9 +29,11 @@ Write page text only to the draft, in one write call. Never echo or summarize it
 
 Script: `<this-skill>/scripts/lazy_wiki.py` (`<this-skill>` = this file's dir). Run from repo root after writing `index.md`; serves `<root>` on `127.0.0.1`, free port; one per session, all repo topics. Opens `<URL><topic>/` in a terminal-browser beside you (herdr: split of your own pane), else default browser.
 
-Standalone ACP mode: `uv run --locked --script <this-skill>/scripts/acp_server.py --acp <agent> --topic <topic>`. Agent choices: `pi`, `omp`, `claude`, `codex`, `cursor`, `opencode`.
+ACP is preferred when the host adapter is installed: `pi`, `omp`, `claude`, `codex`, `cursor`, `opencode`. ACP handles browser requests in a separate agent session. Without it, use the existing host transport. Set `LAZY_WIKI_ACP=off` to keep requests in the original chat, set it to a preset to choose another adapter, or set `LAZY_WIKI_ACP_COMMAND` to a custom stdio ACP command.
 
-Tool `lazy_wiki_start` available (pi/omp extension or OpenCode plugin): call it with the topic; requests arrive as `LAZYWIKI <request>` follow-ups. Claude Code: see `references/claude.md`. Cursor: see `references/cursor.md`. omp without the extension: see `references/omp.md`.
+Standalone launch: `uv run --locked --script <this-skill>/scripts/acp_server.py --acp <agent> --topic <topic>`.
+
+Tool `lazy_wiki_start` available (pi/omp extension or OpenCode plugin): call it with the topic; `LAZYWIKI <request>` follow-ups are the fallback. Claude Code: see `references/claude.md`. Cursor: see `references/cursor.md`. omp without the extension: see `references/omp.md`.
 
 **Codex:** Read `references/codex.md` before starting the server. Use a persistent foreground execution session and check the URL separately. Do not use the background fallback below.
 
@@ -45,7 +47,8 @@ python3 <this-skill>/scripts/wiki_cli.py status <topic> --pid "$!" --wait 10
 
 Omit `--topic <topic>` and the `status` topic argument for browsing. If readiness fails, inspect the startup log. `wiki status <topic>` reports the ready URL and wake mode:
 
-- `stdout` (omp): follow-ups `LAZYWIKI <request>`.
+- `acp`: the server handles requests, drafts, and permissions in the browser.
+- `stdout` (pi, omp, Claude Code, OpenCode): follow-ups `LAZYWIKI <request>`.
 - `codex` (`$CODEX_THREAD_ID` and `codex` on PATH): follow-ups `[lazy-wiki] <request>` in the originating session. See `references/codex.md`.
 - `hc` (herdr, `$HC_TERMINAL_ID` set): messages `[lazy-wiki] <request>`; `hc send` waits up to ~1 min while user types.
 - `none`: browser shows request with copy button; user pastes `[lazy-wiki] <request>` into chat. Tell user.

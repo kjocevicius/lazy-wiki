@@ -156,9 +156,10 @@ test("the plugin starts a real wiki server and routes a stub request to its sess
   const root = join(dir, "wiki");
   await mkdir(join(root, "demo"), {recursive: true});
   await writeFile(join(root, "demo", "index.md"), "# Demo\n[more](more.md)\n");
-  const oldRoot = process.env.LAZY_WIKI_ROOT, oldOpen = process.env.LAZY_WIKI_NO_OPEN;
+  const oldRoot = process.env.LAZY_WIKI_ROOT, oldOpen = process.env.LAZY_WIKI_NO_OPEN, oldACP = process.env.LAZY_WIKI_ACP;
   process.env.LAZY_WIKI_ROOT = root;
   process.env.LAZY_WIKI_NO_OPEN = "1";
+  process.env.LAZY_WIKI_ACP = "off";
   const sent = [];
   const client = {session: {
     status: async () => ({data: {}}),
@@ -181,6 +182,7 @@ test("the plugin starts a real wiki server and routes a stub request to its sess
     await hooks.dispose();
     if (oldRoot === undefined) delete process.env.LAZY_WIKI_ROOT; else process.env.LAZY_WIKI_ROOT = oldRoot;
     if (oldOpen === undefined) delete process.env.LAZY_WIKI_NO_OPEN; else process.env.LAZY_WIKI_NO_OPEN = oldOpen;
+    if (oldACP === undefined) delete process.env.LAZY_WIKI_ACP; else process.env.LAZY_WIKI_ACP = oldACP;
     await rm(dir, {recursive: true, force: true});
   }
 });

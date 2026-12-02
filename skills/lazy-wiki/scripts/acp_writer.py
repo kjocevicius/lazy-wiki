@@ -1,6 +1,7 @@
 """Generate wiki pages through an ACP subprocess owned by the wiki server."""
 
 import asyncio
+import hashlib
 import os
 import re
 import tempfile
@@ -25,14 +26,17 @@ PAGE_START = re.compile(r"(?m)^# ")
 FORMAT = Path(__file__).resolve().parents[1] / "references" / "page-format.md"
 
 
-def page_prompt(request):
+def page_prompt(request, original=None):
     """Use the originating link and the topic's notes as research context."""
     path = request.path
     sections = [
-        f"Research the linked wiki page {path.name} in the current repository.",
+        (f"Edit the wiki page {path.name} in the current repository. Change only what the instruction requires."
+         if original is not None else f"Research the linked wiki page {path.name} in the current repository."),
         "Use these lazy-wiki page format rules:\n" + FORMAT.read_text(),
     ]
-    if request.parent:
+    if original is not None:
+        sections.extend([f"Change instruction: {request.text}", f"Saved page:\n\n{original.decode('utf-8', errors='replace')}"])
+    elif request.parent:
         sections.append(request.question)
         parent = path.with_name(request.parent)
         if parent.is_file() and not parent.is_symlink():
@@ -112,23 +116,28 @@ class Writer:
 
     async def generate(self, request, update, permission, workspace):
         async with self.active:
-            if request.path.exists():
+            if request.path.exists() and request.kind != "change":
                 return
             await asyncio.wait_for(self.write_page(request, update, permission, workspace), TIMEOUT)
 
     async def write_page(self, request, update, permission, workspace):
         commit = workspace_commit(workspace)
+        original = request.path.read_bytes() if request.kind == "change" else None
+        revision = hashlib.sha256(original).hexdigest() if original is not None else None
         with tempfile.TemporaryDirectory(prefix="lazy-wiki-") as folder:
             staged = Path(folder) / "page.md"
-            prompt = page_prompt(request)
+            prompt = page_prompt(request, original)
             if self.completion_only:
                 prompt += f"\n\nWrite the complete Markdown to {staged}. Leave the wiki files alone."
             else:
                 prompt += ("\n\nReturn only the complete Markdown page as plain assistant text, "
                            "starting with its # title. Leave the wiki files alone.")
             client = self.client((lambda _: None) if self.completion_only else update, permission)
+            env = os.environ.copy()
+            if Path(self.command[0]).name == "claude-agent-acp":
+                env.pop("CLAUDECODE", None)  # This is a separate Claude Code session.
             async with self.spawn(client, *self.command, cwd=workspace,
-                                  env=os.environ.copy(), transport_kwargs={"stderr": None},
+                                  env=env, transport_kwargs={"stderr": None},
                                   use_unstable_protocol=True) as (conn, _):
                 initialized = await conn.initialize(protocol_version=self.protocol_version)
                 if any(method.id == "cursor_login" for method in initialized.auth_methods or ()):
@@ -149,7 +158,7 @@ class Writer:
                     if match is None:
                         raise ValueError("No Markdown page arrived. Check the agent login or try completion-only mode.")
                     markdown = client.markdown[match.start():]
-            publish(request.path, markdown, commit=commit)
+            publish(request.path, markdown, commit=commit, revision=revision)
 
     def close(self):
         async def shutdown():

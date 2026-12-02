@@ -1,11 +1,25 @@
 # Using a wiki
 
-## Browse from the original chat
+## Browse from an agent session
 
-When you launch from an agent session, browser requests go back to that session.
-If the toolbar says **Manual**, paste the displayed `[lazy-wiki] ...` request
-into the same chat. Pi and omp can show draft Markdown as the agent writes it
-when the provider exposes partial writes. Otherwise the viewer shows the saved page.
+Wiki servers prefer the current host's ACP adapter when it is on `PATH`. This
+works with Pi, omp, Claude Code, Codex, Cursor, and OpenCode. ACP opens a separate
+agent session in the wiki's active checkout. It handles linked pages, Ask,
+Explain, and Change page, with drafts and permission requests in the browser.
+It uses the adapter's own login and settings.
+
+If automatic selection can't load the adapter or Python SDK, the server uses
+the host's existing request transport. If the toolbar says **Manual**, paste the displayed
+`[lazy-wiki] ...` request into the chat. The server can load the locked SDK
+through [uv](https://docs.astral.sh/uv/getting-started/installation/) when needed.
+
+- `LAZY_WIKI_ACP=off`: keep browser requests in the originating chat.
+- `LAZY_WIKI_ACP=codex` (or any preset below): explicitly select an adapter, including from another host.
+- `LAZY_WIKI_ACP_COMMAND='my-agent acp'`: use any compatible stdio ACP adapter.
+
+Set these variables before starting the host or wiki server. An explicitly
+selected adapter must be available. A failed ACP turn can be retried in the
+browser; it is not also sent to the originating chat.
 
 ## Reopen without the original chat
 

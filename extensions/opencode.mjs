@@ -28,8 +28,8 @@ export default async function lazyWiki({client, directory}) {
     const ready = new Promise((resolve, reject) => {
       const timer = setTimeout(() => { cleanup(); child.kill(); reject(new Error("lazy-wiki server did not start")); }, 15000);
       createInterface({input: child.stderr}).on("line", line => {
-        const match = /^lazy-wiki: url (\S+)/.exec(line);
-        if (match) { clearTimeout(timer); resolve(match[1]); }
+        const match = /^lazy-wiki: url (\S+) .* wake (\S+) pid \d+$/.exec(line);
+        if (match) { clearTimeout(timer); resolve({url: match[1], wake: match[2]}); }
         else lastError = line;
       });
       child.once("error", error => { clearTimeout(timer); cleanup(); reject(error); });
@@ -47,7 +47,7 @@ export default async function lazyWiki({client, directory}) {
   return {
     tool: {
       lazy_wiki_start: {
-        description: "Start the lazy-wiki server for this session. Open its URL, choose a topic, and handle LAZYWIKI requests using the lazy-wiki skill.",
+        description: "Start the lazy-wiki server. Browser requests use ACP when available, otherwise they arrive as LAZYWIKI follow-ups.",
         args: {topic: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/).optional().describe("Topic directory to open")},
         async execute({topic}, context) {
           const id = context.sessionID;
@@ -59,8 +59,8 @@ export default async function lazyWiki({client, directory}) {
             server = start(id, context.directory || directory, topic, {agent: context.agent, model: {providerID: info.providerID, modelID: info.modelID}});
             servers.set(id, server);
           }
-          const url = await server.ready;
-          return `lazy-wiki running: ${url}${topic ? `${topic}/` : ""}\nBrowser requests arrive in this session as LAZYWIKI messages.`;
+          const {url, wake} = await server.ready;
+          return `lazy-wiki running: ${url}${topic ? `${topic}/` : ""}\n${wake === "acp" ? "Browser requests use ACP." : "Browser requests arrive in this session as LAZYWIKI messages."}`;
         },
       },
     },

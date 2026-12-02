@@ -2,9 +2,16 @@
 # requires-python = "==3.13.5"
 # dependencies = ["agent-client-protocol>=1,<2"]
 # ///
-"""Standalone wiki server with its optional ACP dependency managed by uv."""
+"""Wiki server entry point with its optional ACP dependency managed by uv."""
 
-from lazy_wiki import main
+import sys
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--print-python"]:
+        import acp
+
+        print(sys.executable)
+    else:
+        from lazy_wiki import main
+
+        main()

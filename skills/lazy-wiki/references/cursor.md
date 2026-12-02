@@ -2,7 +2,7 @@
 
 The plugin bundles this skill. It does not start a monitor or inject follow-ups.
 Invoke `/lazy-wiki`. Start the server with the Other hosts command in SKILL.md and add `--agent cursor`.
-Browser requests: wake mode `none` — copy `[lazy-wiki] <request>` from the browser into chat.
+Browser requests use `agent acp` when available. If the toolbar says **Manual**, copy `[lazy-wiki] <request>` from the browser into chat.
 
 Install:
 

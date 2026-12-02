@@ -9,7 +9,6 @@ import json
 import os
 import re
 import secrets
-import shlex
 import signal
 import shutil
 import stat
@@ -23,7 +22,8 @@ from pathlib import Path
 from urllib.parse import parse_qs
 
 import agent
-from acp_writer import COMMANDS, DRAFT_LIMIT, Writer
+from acp_runtime import open_writer
+from acp_writer import COMMANDS, DRAFT_LIMIT
 from agent import log, notify, open_viewer, wake_mode
 from pages import NAME, add_dig_deeper, checked_page, is_stub, links, lint, link_selection, new_page_name, page_tree, topic_dirs, topic_title
 from wiki_request import PageRequest
@@ -39,7 +39,7 @@ LAUNCH_WORKSPACE = Path()
 URL = ""
 pending: dict[str, tuple[PageRequest, float]] = {}
 drafts: dict[str, str] = {}
-failures: dict[str, str] = {}
+failures: dict[str, tuple[str, PageRequest]] = {}
 permissions = {}
 writer = None
 stream_stdin = False
@@ -92,10 +92,13 @@ def start_generation(request, store_key="", *, retry=False):
     path = request.path
     key = str(path)
     with lock:
-        if retry and key in failures:
+        if retry:
+            if key not in failures:
+                return False
             _, request = failures.pop(key)
-        if key in pending or key in failures or path.exists():
-            return
+        if key in pending or (request.kind != "change" and (key in failures or path.exists())):
+            return False
+        failures.pop(key, None)
         pending[key] = (request, time.monotonic())
         drafts[key] = ""
 
@@ -108,7 +111,7 @@ def start_generation(request, store_key="", *, retry=False):
         with lock:
             pending.pop(key, None)
             drafts.pop(key, None)
-            if error and not path.is_file():
+            if error and (request.kind == "change" or not path.is_file()):
                 failures[key] = (error, request)
 
     async def permission(title, details, options):
@@ -129,6 +132,7 @@ def start_generation(request, store_key="", *, retry=False):
         done("No context root is available.")
     else:
         writer.submit(request, update, done, permission, workspace)
+    return True
 
 
 def read_live_drafts():
@@ -257,7 +261,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.not_found()
             start_generation(PageRequest(path), form.get("store", ""), retry=True)
             location = topic_url(form.get("store", ""), form["topic"]) + path.name
-            return self.reply(303, "", [("Location", location)])
+            return self.reply(303, "", [("Location", location + ("?edit" if path.is_file() else ""))])
         if self.path != "/_stop":
             return self.not_found()
         log("stopped from the browser")
@@ -273,7 +277,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400, "bad request", ctype="text/plain")
         result = {}
         if kind == "change":
-            msg = PageRequest(path, kind, text).message()
+            request = PageRequest(path, kind, text)
+            if writer:
+                if not start_generation(request, form.get("store", "")):
+                    return self.reply(409, "This page already has a pending edit", ctype="text/plain")
+                result["go"] = topic_url(form.get("store", ""), form["topic"]) + path.name + "?edit"
+                return self.reply(200, json.dumps(result), ctype="application/json")
+            msg = request.message()
             notify(msg)
         else:
             request = self.link_new_page(path, kind, text)
@@ -344,6 +354,12 @@ class Handler(BaseHTTPRequestHandler):
             if not path.is_file() and not self.valid_stub(path):
                 return self.not_found()
             return self.draft_status(path)
+        if query == "edit" and writable and writer and path.is_file():
+            with lock:
+                editing = str(path) in pending or str(path) in failures
+            if editing:
+                return self.draft_page(topic, page, path, store_key)
+            return self.reply(303, "", [("Location", raw)])
         if path.is_file():
             return self.get_page(topic, page, path, query, store_key, writable)
         if not self.valid_stub(path):
@@ -410,7 +426,7 @@ class Handler(BaseHTTPRequestHandler):
         with lock:
             error, _ = failures.get(key, ("", None))
             draft = drafts.get(key, "")
-            state = "ready" if path.is_file() else "failed" if error else "generating"
+            state = "failed" if error else "ready" if path.is_file() and not (writer and key in pending) else "generating"
             requests = [{"id": request, "title": title, "details": details, "options": options}
                         for request, (title, details, options, decision) in permissions.get(key, {}).items()
                         if not decision.done()]
@@ -459,10 +475,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def get_page(self, topic, page, path, query, store_key, writable):
         topic_dir = path.parent
-        with lock:
-            pending.pop(str(path), None)
-            drafts.pop(str(path), None)
-            failures.pop(str(path), None)
+        if not writer:
+            with lock:
+                pending.pop(str(path), None)
+                drafts.pop(str(path), None)
         # Any page in the topic changing, or a new request, reloads open pages, so the tree stays current.
         context = active_context(store_info(store_key)[1])
         context_version = hashlib.sha256(os.fsencode(context)).hexdigest()[:12] if context else "unavailable"
@@ -548,10 +564,7 @@ def parse_args():
     acp.add_argument("--acp-command", help="override the ACP launch command, with arguments")
     ap.add_argument("--acp-completion-only", action="store_true",
                     help="wait for the agent to write a staged page instead of streaming its reply")
-    args = ap.parse_args()
-    if args.acp_completion_only and not (args.acp or args.acp_command):
-        ap.error("--acp-completion-only requires --acp or --acp-command")
-    return args
+    return ap.parse_args()
 
 
 def main():
@@ -559,6 +572,17 @@ def main():
     args = parse_args()
     workspace = Path.cwd().resolve()
     LAUNCH_WORKSPACE = workspace
+    host = args.agent or next((host for env, host in (
+        ("CODEX_THREAD_ID", "codex"), ("CURSOR_AGENT", "cursor"), ("OMPCODE", "omp"),
+        ("CLAUDECODE", "claude"), ("OPENCODE", "opencode"),
+    ) if os.environ.get(env)), "")
+    try:
+        writer, adapter = open_writer(args, host)
+    except (OSError, TypeError, ValueError) as error:
+        sys.exit(f"lazy-wiki: {error}")
+    if args.acp_completion_only and not writer:
+        sys.exit("lazy-wiki: --acp-completion-only requires an ACP adapter")
+    agent_name = AGENT_NAMES.get(adapter or host, adapter)
     ROOT = storage_root(workspace, args.root)
     try:
         CONTEXT_ROOTS = prepare_store(ROOT, workspace)
@@ -569,26 +593,7 @@ def main():
         migrate_local_docs()
     RELATED = related_stores(ROOT, workspace, default.parent)
     agent.MODE = wake_mode(args.notify_stdout)
-    stream_stdin = args.stream_stdin and args.notify_stdout
-    host = args.agent or ("codex" if os.environ.get("CODEX_THREAD_ID") else
-                          "omp" if os.environ.get("OMPCODE") else
-                          "cursor" if os.environ.get("CURSOR_AGENT") else "")
-    agent_name = AGENT_NAMES.get(host, "")
-    if args.acp or args.acp_command:
-        if args.notify_stdout:
-            sys.exit("lazy-wiki: choose either ACP or the existing agent connection")
-        try:
-            command = COMMANDS[args.acp] if args.acp else shlex.split(args.acp_command)
-            if not command or not shutil.which(command[0]):
-                raise ValueError(f"ACP command not found: {command[0] if command else '(empty)'}")
-            writer = Writer(command, args.acp_completion_only)
-            agent_name = AGENT_NAMES.get(args.acp or args.agent) or Path(command[0]).name
-        except ImportError:
-            entry = shlex.quote(str(Path(__file__).with_name("acp_server.py")))
-            sys.exit(f"lazy-wiki: ACP SDK unavailable; use uv run --locked --script {entry} with the same options")
-        except (OSError, KeyError, TypeError, ValueError) as error:
-            sys.exit(f"lazy-wiki: {error}")
-        agent.MODE = "none"
+    stream_stdin = args.stream_stdin and args.notify_stdout and not writer
     if stream_stdin:
         threading.Thread(target=read_live_drafts, daemon=True).start()
     srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
