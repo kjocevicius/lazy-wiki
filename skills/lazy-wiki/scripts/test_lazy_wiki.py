@@ -95,6 +95,19 @@ class LazyWiki(unittest.TestCase):
         self.assertIn("    - [c](c.md#gen)\n", get(self.url + "t/a.md")[1])  # with a spinner on other pages
         self.assertNotEqual(get(self.url + "t/a.md?mtime")[1], before)  # open pages reload to show it
 
+    def test_search_saved_pages(self):
+        self.start()
+        (self.root / "t" / "a.md").write_text("# Findable **title**\nA unique **needle** here.\n`LAZY_WIKI_ROOT`\n")
+        (self.root / "t" / "_notes.md").write_text("# Private notes\nneedle\n")
+        code, body = get(self.url + "_search?q=needle")
+        self.assertEqual(code, 200)
+        self.assertIn("Findable title", body)
+        self.assertIn('/t/a.md', body)
+        self.assertNotIn("Private notes", body)
+        self.assertNotIn("_notes.md", body)
+        self.assertIn("Findable title", get(self.url + "_search?q=unique+needle")[1])
+        self.assertIn("Findable title", get(self.url + "_search?q=LAZY_WIKI_ROOT")[1])
+
     def test_stop(self):
         p = self.start()
         post = lambda token: urllib.request.urlopen(urllib.request.Request(

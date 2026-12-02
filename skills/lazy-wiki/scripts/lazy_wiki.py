@@ -12,6 +12,7 @@ import secrets
 import shlex
 import signal
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -158,7 +159,7 @@ def topic_url(key, topic):
 
 
 def doc(title, body, refresh=False, markdown=False, mtime=None, copy=None, page=None, warnings=(), nav="", topics=False,
-        store_key="", stubs=None):
+        store_key="", stubs=None, content=None):
     """page: (topic, name) of a written page; adds the ask box, selection button and limit banner."""
     meta = ('<noscript><meta http-equiv="refresh" content="3"></noscript>'
             '<script>setInterval(() => { if (!sessionStorage.getItem("lazy-wiki-handoff")) location.reload(); }, 3000);</script>' if refresh else "")
@@ -176,8 +177,9 @@ def doc(title, body, refresh=False, markdown=False, mtime=None, copy=None, page=
     context = active_context(roots)
     context_label = f'<span id="context-root">Context root <code>{html.escape(str(context) if context else "Unavailable")}</code></span>'
     return (f'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">{meta}<title>{html.escape(title)}</title>{STYLE}'
-            f'<div id="bar">{context_label}{connection_indicator()}{copy}{STOP}</div>{banner}'
-            f'<pre id="md" data-stubs="{html.escape(json.dumps(stubs or {}), quote=True)}">{body}</pre>{f'<pre id="nav">{nav}</pre>' if nav else ""}{RENDER if markdown else ""}{LIVE.replace('__MTIME__', mtime) if mtime else ""}{HANDOFF}{extra}')
+            f'<div id="bar">{context_label}{connection_indicator()}{copy}{STOP}</div>'
+            f'<form id="search" action="/_search"><label for="search-q">Search saved pages</label> <input id="search-q" name="q" type="search" required> <button>Search</button></form>{banner}'
+            f'{content if content is not None else f'<pre id="md" data-stubs="{html.escape(json.dumps(stubs or {}), quote=True)}">{body}</pre>'}{f'<pre id="nav">{nav}</pre>' if nav else ""}{RENDER if markdown else ""}{LIVE.replace('__MTIME__', mtime) if mtime else ""}{HANDOFF}{extra}')
 
 
 def nav(topic_dir, page):
@@ -285,6 +287,8 @@ class Handler(BaseHTTPRequestHandler):
         raw, _, query = self.path.partition("?")
         if raw == "/_marked.js":
             return self.reply(200, MARKED, [("Cache-Control", "max-age=86400")], ctype="text/javascript; charset=utf-8")
+        if raw == "/_search":
+            return self.search(parse_qs(query).get("q", [""])[0].strip()[:200])
         parts = [p for p in raw.split("/") if p]
         if not parts:
             return self.get_topics(query)
@@ -315,6 +319,51 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(404, doc("Context root", "Open this wiki from its context root to generate missing pages.",
                                        store_key=store_key))
         self.get_stub(topic, page, path, store_key)
+
+    def search(self, query):
+        results, incomplete = [], False
+        def visible(text):
+            text = re.sub(r"!?\[([^]]+)\]\([^)]+\)", r"\1", text)
+            text = re.sub(r"(?m)^\s*#{1,6}\s+", "", text)
+            text = re.sub(r"(\*\*|__|\*|_)(\S(?:.*?\S)?)\1", r"\2", text)
+            return text.replace("`", "")
+
+        if query:
+            for key, store in [("", ROOT), *((key, info[0]) for key, info in RELATED.items())]:
+                try:
+                    topics = sorted(store.iterdir())
+                except OSError:
+                    incomplete = True
+                    continue
+                for topic in topics:
+                    try:
+                        if not stat.S_ISDIR(topic.lstat().st_mode) or not NAME.fullmatch(topic.name):
+                            continue
+                        paths = sorted(topic.iterdir())
+                        for path in paths:
+                            if path.suffix != ".md" or not NAME.fullmatch(path.stem):
+                                continue
+                            try:
+                                if not stat.S_ISREG(path.lstat().st_mode):
+                                    continue
+                                raw = path.read_text(errors="replace")
+                            except OSError:
+                                incomplete = True
+                                continue
+                            text = visible(raw)
+                            if query.casefold() not in text.casefold() and query.casefold() not in raw.casefold():
+                                continue
+                            title = text.partition("\n")[0].strip() or path.stem
+                            href = topic_url(key, topic.name) + path.name
+                            results.append(f'<li><a href="{html.escape(href, quote=True)}">{html.escape(title)}</a> '
+                                           f'<small>{html.escape(topic.name)}{f" ({html.escape(key)})" if key else ""}</small></li>')
+                    except OSError:
+                        incomplete = True
+        message = f"Results for {query}" if query else "Enter a search term."
+        content = f'<h1>{html.escape(message)}</h1>' + (f'<ul>{"".join(results)}</ul>' if results else '<p>No saved pages found.</p>' if query else '')
+        if incomplete:
+            content += "<p>Some pages could not be searched; results may be incomplete.</p>"
+        self.reply(200, doc("Search", "", content=content, topics=True), [("Cache-Control", "no-store")])
 
     def valid_stub(self, path):
         return (path.resolve() == path and path.parent.is_dir()
