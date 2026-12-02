@@ -2,6 +2,23 @@
 
 Answer a question about an existing system as a short BLUF page with “dig deeper” links; linked pages are written on demand when the user opens them in a browser. Use when the user says “lazy-wiki”, “/lazy-wiki”, “wiki this”, or asks for an explanation they can drill into. Also handles “[lazy-wiki] ...” and “LAZYWIKI ...” generate/change requests.
 
+## First wiki
+
+Install the skill or the plugin for your agent below, then start a conversation in
+the repository you want to explore. For example, ask:
+
+> Use lazy-wiki to explain how this repository is organized.
+
+The agent researches the question, writes a short starting page, and opens it in
+your browser and reports the URL. Existing **Dig deeper** pages open directly;
+opening an unwritten link requests a new page. If the toolbar says **Manual**,
+copy the displayed `[lazy-wiki] ...` request into the same agent conversation.
+The waiting page reloads after the agent writes it.
+
+For OpenCode or another host without a listed plugin, install the skill into that
+host and invoke it in a new session. The server may use the manual handoff above;
+keep the agent conversation available while browsing.
+
 ## Layout
 
 - `skills/lazy-wiki/` — skill instructions, references, and scripts
@@ -12,7 +29,11 @@ Answer a question about an existing system as a short BLUF page with “dig deep
 
 ## Install
 
-`skillshare install kjocevicius/lazy-wiki/skills/lazy-wiki -g` (SSH access is needed because this repo is private).
+The page server requires Python 3. If you are new to Skillshare, run `skillshare init`
+first and configure your agent as a target. Then run
+`skillshare install kjocevicius/lazy-wiki/skills/lazy-wiki -g`
+(SSH access is needed because this repo is private) and `skillshare sync`. Start a
+new agent session after syncing.
 
 `./install.sh` installs or updates the plugin in every agent below that is on PATH. It installs from the remote repo, so push first.
 
