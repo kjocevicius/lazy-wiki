@@ -31,7 +31,7 @@ export function createQueue(client, directory, onError = () => {}) {
       entry.idleDuringSubmission = false;
       const result = await client.session.promptAsync({
         path: {id}, query: {directory},
-        body: {parts: [{type: "text", text: `LAZYWIKI ${entry.messages[0]}`}]},
+        body: {...entry.context, parts: [{type: "text", text: `LAZYWIKI ${entry.messages[0]}`}]},
       });
       if (result.error) throw new Error(String(result.error));
       entry.inflight = entry.messages.shift();
@@ -46,10 +46,10 @@ export function createQueue(client, directory, onError = () => {}) {
     }
   }
   return {
-    async enqueue(id, message) {
+    async enqueue(id, message, context) {
       if (closed) throw new Error("OpenCode wiki connection is closed");
       let entry = sessions.get(id);
-      if (!entry) sessions.set(id, entry = {messages: [], running: false});
+      if (!entry) sessions.set(id, entry = {messages: [], running: false, context});
       const target = targetOf(message);
       if (target && [entry.inflight, ...entry.messages].some(existing => targetOf(existing) === target)) return;
       entry.messages.push(message);
@@ -64,6 +64,11 @@ export function createQueue(client, directory, onError = () => {}) {
         entry.inflight = undefined;
       }
       return idle(id);
+    },
+    failed(id, error) {
+      if (!sessions.has(id)) return;
+      onError(id, error);
+      return this.idle(id);
     },
     remove(id) {
       const entry = sessions.get(id);

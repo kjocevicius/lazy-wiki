@@ -10,7 +10,7 @@ const script = fileURLToPath(new URL("../skills/lazy-wiki/scripts/lazy_wiki.py",
 export default async function lazyWiki({client, directory}) {
   const servers = new Map();
   const queue = createQueue(client, directory, (id, error) => {
-    void client.app?.log({body: {service: "lazy-wiki", level: "error", message: `Request for ${id} is queued: ${error}`}});
+    void client.app?.log({body: {service: "lazy-wiki", level: "error", message: `Request for ${id} failed: ${error}`}});
   });
   function stop(id) {
     const server = servers.get(id);
@@ -18,7 +18,8 @@ export default async function lazyWiki({client, directory}) {
     queue.remove(id);
     server?.child.kill();
   }
-  function start(id, cwd, topic) {
+  function dispose() { for (const id of servers.keys()) stop(id); queue.close(); }
+  function start(id, cwd, topic, turn) {
     const child = spawn("python3", [script, "--notify-stdout", "--agent", "opencode", ...(topic ? ["--topic", topic] : [])], {cwd, stdio: ["ignore", "pipe", "pipe"]});
     let lastError = "";
     const cleanup = () => {
@@ -39,7 +40,7 @@ export default async function lazyWiki({client, directory}) {
       });
     });
     createInterface({input: child.stdout}).on("line", line => {
-      if (servers.get(id)?.child === child && line.startsWith("LAZYWIKI ")) void queue.enqueue(id, line.slice(9)).catch(() => {});
+      if (servers.get(id)?.child === child && line.startsWith("LAZYWIKI ")) void queue.enqueue(id, line.slice(9), turn).catch(() => {});
     });
     return {child, ready};
   }
@@ -51,7 +52,13 @@ export default async function lazyWiki({client, directory}) {
         async execute({topic}, context) {
           const id = context.sessionID;
           let server = servers.get(id);
-          if (!server) { server = start(id, context.directory || directory, topic); servers.set(id, server); }
+          if (!server) {
+            const message = await client.session.message({path: {id, messageID: context.messageID}, query: {directory: context.directory || directory}});
+            const info = message.data?.info;
+            if (message.error || !info?.providerID || !info?.modelID || !context.agent) throw new Error("Could not identify the originating OpenCode agent and model");
+            server = start(id, context.directory || directory, topic, {agent: context.agent, model: {providerID: info.providerID, modelID: info.modelID}});
+            servers.set(id, server);
+          }
           const url = await server.ready;
           return `lazy-wiki running: ${url}${topic ? `${topic}/` : ""}\nBrowser requests arrive in this session as LAZYWIKI messages.`;
         },
@@ -59,9 +66,10 @@ export default async function lazyWiki({client, directory}) {
     },
     async event({event}) {
       if (event.type === "session.idle") await queue.idle(event.properties.sessionID);
+      if (event.type === "session.error" && event.properties.sessionID) await queue.failed(event.properties.sessionID, event.properties.error);
       if (event.type === "session.deleted") stop(event.properties.info.id);
-      if (event.type === "server.instance.disposed") { for (const id of servers.keys()) stop(id); queue.close(); }
+      if (event.type === "server.instance.disposed") dispose();
     },
-    async dispose() { for (const id of servers.keys()) stop(id); queue.close(); },
+    async dispose() { dispose(); },
   };
 }

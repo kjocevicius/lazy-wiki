@@ -46,6 +46,20 @@ test("failed delivery keeps the request queued for retry", async () => {
   assert.equal(sent[0].body.parts[0].text, "LAZYWIKI change index.md: clarify");
 });
 
+test("an accepted turn that errors releases later requests without replaying it", async () => {
+  const sent = [];
+  const client = {session: {
+    status: async () => ({data: {}}),
+    promptAsync: async options => { sent.push(options.body.parts[0].text); return {}; },
+  }};
+  const queue = createQueue(client, "/workspace");
+  await queue.enqueue("session-1", "change index.md: first");
+  await queue.enqueue("session-1", "change index.md: second");
+  await queue.failed("session-1", new Error("turn failed"));
+  assert.deepEqual(sent, ["LAZYWIKI change index.md: first", "LAZYWIKI change index.md: second"]);
+  queue.close();
+});
+
 test("a stopped session never delivers a request after a delayed status check", async () => {
   let release;
   const sent = [];
@@ -149,16 +163,19 @@ test("the plugin starts a real wiki server and routes a stub request to its sess
   const client = {session: {
     status: async () => ({data: {}}),
     promptAsync: async options => { sent.push(options); return {}; },
+    message: async () => ({data: {info: {role: "assistant", providerID: "provider", modelID: "model"}}}),
   }};
   const hooks = await plugin({client, directory: dir});
   try {
-    const result = await hooks.tool.lazy_wiki_start.execute({topic: "demo"}, {sessionID: "test-session", directory: dir});
+    const result = await hooks.tool.lazy_wiki_start.execute({topic: "demo"}, {sessionID: "test-session", messageID: "message", agent: "build", directory: dir});
     assert.match(result, /http:\/\/127\.0\.0\.1:\d+\/demo\//);
     const url = result.match(/http:\/\/127\.0\.0\.1:\d+\/demo\//)[0];
     const response = await fetch(url + "more.md");
     assert.equal(response.status, 202);
     for (let i = 0; i < 50 && !sent.length; i++) await new Promise(resolve => setTimeout(resolve, 20));
     assert.equal(sent[0].path.id, "test-session");
+    assert.equal(sent[0].body.agent, "build");
+    assert.deepEqual(sent[0].body.model, {providerID: "provider", modelID: "model"});
     assert.match(sent[0].body.parts[0].text, /^LAZYWIKI generate .*more\.md$/);
   } finally {
     await hooks.dispose();

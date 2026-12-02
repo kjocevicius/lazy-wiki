@@ -64,6 +64,7 @@ ACTIONS = (WEB / "actions.html").read_text()
 HANDOFF = (WEB / "handoff.html").read_text()
 MARKED = Path(__file__).with_name("marked.min.js").read_text()
 DRAFT = (WEB / "draft.js").read_text()
+SEARCH = (WEB / "search.js").read_text()
 
 
 def start_generation(path, instruction="", store_key=""):
@@ -162,7 +163,7 @@ def doc(title, body, refresh=False, markdown=False, mtime=None, copy=None, page=
         store_key="", stubs=None, content=None):
     """page: (topic, name) of a written page; adds the ask box, selection button and limit banner."""
     meta = ('<noscript><meta http-equiv="refresh" content="3"></noscript>'
-            '<script>setInterval(() => { if (!sessionStorage.getItem("lazy-wiki-handoff")) location.reload(); }, 3000);</script>' if refresh else "")
+            '<script>setInterval(async () => { const r = await fetch(location.pathname + "?ready").catch(() => null); if (r?.ok && await r.text() === "ready") location.reload(); }, 3000);</script>' if refresh else "")
     copy = COPY.format(label=copy[0], text=html.escape(copy[1])) if copy else ""
     extra = banner = ""
     if page or topics:
@@ -178,7 +179,7 @@ def doc(title, body, refresh=False, markdown=False, mtime=None, copy=None, page=
     context_label = f'<span id="context-root">Context root <code>{html.escape(str(context) if context else "Unavailable")}</code></span>'
     return (f'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">{meta}<title>{html.escape(title)}</title>{STYLE}'
             f'<div id="bar">{context_label}{connection_indicator()}{copy}{STOP}</div>'
-            f'<form id="search" action="/_search"><label for="search-q">Search saved pages</label> <input id="search-q" name="q" type="search" required> <button>Search</button></form>{banner}'
+            f'<form id="search" action="/_search"><label for="search-q">Search saved pages</label> <input id="search-q" name="q" type="search" required> <button>Search</button></form><script>{SEARCH}</script>{banner}'
             f'{content if content is not None else f'<pre id="md" data-stubs="{html.escape(json.dumps(stubs or {}), quote=True)}">{body}</pre>'}{f'<pre id="nav">{nav}</pre>' if nav else ""}{RENDER if markdown else ""}{LIVE.replace('__MTIME__', mtime) if mtime else ""}{HANDOFF}{extra}')
 
 
@@ -308,6 +309,17 @@ class Handler(BaseHTTPRequestHandler):
         path = store / topic / f"{page}.md"
         if path.resolve() != path:
             return self.not_found()
+        if query == "ready":
+            if not path.is_file() and not self.valid_stub(path):
+                return self.not_found()
+            with lock:
+                since = pending.get(str(path))
+                resend = not path.is_file() and since is not None and time.time() - since > REWAKE_S
+                if resend:
+                    pending[str(path)] = time.time()
+            if resend:
+                notify(f"generate {path}")
+            return self.reply(200, "ready" if path.is_file() else "waiting", [("Cache-Control", "no-store")], ctype="text/plain")
         writable = can_generate(store_key, roots)
         if query == "draft" and writable and (writer or stream_stdin):
             if not path.is_file() and not self.valid_stub(path):
@@ -327,8 +339,11 @@ class Handler(BaseHTTPRequestHandler):
         def visible(text):
             text = re.sub(r"!?\[([^]]+)\]\([^)]+\)", r"\1", text)
             text = re.sub(r"(?m)^\s*#{1,6}\s+", "", text)
-            text = re.sub(r"(\*\*|__|\*|_)(\S(?:.*?\S)?)\1", r"\2", text)
+            text = re.sub(r"(?<!\w)(\*\*|__|\*|_)(\S(?:.*?\S)?)\1(?!\w)", r"\2", text)
             return text.replace("`", "")
+
+        def normalized(text):
+            return " ".join(text.casefold().split())
 
         if query:
             for key, store in [("", ROOT), *((key, info[0]) for key, info in RELATED.items())]:
@@ -353,7 +368,7 @@ class Handler(BaseHTTPRequestHandler):
                                 incomplete = True
                                 continue
                             text = visible(raw)
-                            if query.casefold() not in text.casefold() and query.casefold() not in raw.casefold():
+                            if normalized(query) not in normalized(text) and normalized(query) not in normalized(raw):
                                 continue
                             title = text.partition("\n")[0].strip() or path.stem
                             href = topic_url(key, topic.name) + path.name
@@ -467,7 +482,7 @@ class Handler(BaseHTTPRequestHandler):
                 else f"Requested from the agent {int(time.time() - since)} s ago. "
                      f"Re-sent every {REWAKE_S // 60} min; if nothing comes, Copy request and paste it into the agent chat.")
         self.reply(202, doc(f"generating {page}", html.escape(
-            f"Generating `{topic}/{page}.md`\n\n{hint}\n\nThis page reloads every 3 s. Reload by hand if your browser ignores refresh."),
+            f"Generating `{topic}/{page}.md`\n\n{hint}\n\nThis page checks every 3 s and reloads when the page is ready."),
             refresh=True, markdown=True, nav=nav(path.parent, page), copy=("Copy request", request),
             store_key=store_key))
 

@@ -29,7 +29,7 @@ conversation available while browsing.
 
 ## Install
 
-The page server requires Python 3. If you are new to Skillshare, run `skillshare init`
+The page server requires Python 3.12 or later. If you are new to Skillshare, run `skillshare init`
 first and configure your agent as a target. Then run
 `skillshare install kjocevicius/lazy-wiki/skills/lazy-wiki -g`
 (SSH access is needed because this repo is private) and `skillshare sync`. Start a
@@ -179,7 +179,8 @@ When you launch from an existing agent, the plugin sends requests to that sessio
 `python3 skills/lazy-wiki/scripts/test_lazy_wiki.py`
 
 If Node.js is installed, also run `node skills/lazy-wiki/scripts/test_actions.js`
-to check browser action feedback, and `node --test skills/lazy-wiki/scripts/test_opencode.mjs`
+and `node skills/lazy-wiki/scripts/test_search.js` to check browser behavior.
+Run `npm install`, then `node --test skills/lazy-wiki/scripts/test_opencode.mjs`
 to check OpenCode request routing.
 
 `LAZY_WIKI_NO_OPEN=1` keeps the server from opening a browser.

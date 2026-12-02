@@ -111,6 +111,15 @@ class LazyWiki(unittest.TestCase):
         self.assertIn("    - [c](c.md#gen)\n", get(self.url + "t/a.md")[1])  # with a spinner on other pages
         self.assertNotEqual(get(self.url + "t/a.md?mtime")[1], before)  # open pages reload to show it
 
+    def test_waiting_page_can_check_completion_without_triggering_generation(self):
+        p = self.start("--notify-stdout")
+        self.assertEqual(get(self.url + "t/a.md?ready"), (200, "waiting"))
+        self.assertEqual(get(self.url + "t/missing.md?ready")[0], 404)
+        (self.root / "t" / "a.md").write_text("# Done\n")
+        self.assertEqual(get(self.url + "t/a.md?ready"), (200, "ready"))
+        p.terminate()
+        self.assertEqual(p.communicate(timeout=5)[0], "")
+
     def test_search_saved_pages(self):
         self.start()
         (self.root / "t" / "a.md").write_text("# Findable **title**\nA unique **needle** here.\n`LAZY_WIKI_ROOT`\n")
@@ -123,6 +132,12 @@ class LazyWiki(unittest.TestCase):
         self.assertNotIn("_notes.md", body)
         self.assertIn("Findable title", get(self.url + "_search?q=unique+needle")[1])
         self.assertIn("Findable title", get(self.url + "_search?q=LAZY_WIKI_ROOT")[1])
+
+    def test_search_preserves_code_identifiers_and_matches_soft_line_breaks(self):
+        self.start()
+        (self.root / "t" / "a.md").write_text("# Use `foo_bar_baz`\nA unique\n**needle** here.\n")
+        self.assertIn("Use foo_bar_baz", get(self.url + "_search?q=foo_bar_baz")[1])
+        self.assertIn("Use foo_bar_baz", get(self.url + "_search?q=unique+needle")[1])
 
     def test_stop(self):
         p = self.start()
