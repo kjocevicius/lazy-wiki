@@ -142,6 +142,9 @@ When you launch from an existing agent, the plugin sends requests to that sessio
 
 `python3 skills/lazy-wiki/scripts/test_lazy_wiki.py`
 
+If Node.js is installed, also run `node skills/lazy-wiki/scripts/test_actions.js`
+to check browser action feedback.
+
 `LAZY_WIKI_NO_OPEN=1` keeps the server from opening a browser.
 
 ## Config

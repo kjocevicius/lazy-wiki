@@ -1,20 +1,39 @@
 <form id="ask"><input name="q" autocomplete="off" placeholder="Ask a follow-up, or describe a change to this page">
 <button name="kind" value="ask">Ask</button><button name="kind" value="change">Change page</button></form>
+<p id="ask-status" role="status" aria-live="polite"></p>
 <button id="sel" hidden>Create page</button>
 <script>
 async function act(kind, text) {
-  const r = await fetch("/_act", {method: "POST", body: new URLSearchParams({...LW, kind, text})});
-  if (!r.ok) return alert(await r.text());
-  const j = await r.json();
-  if (j.manual) prompt("No agent connection. Copy this into the agent chat:", j.msg);
-  if (j.go) location.href = j.go;
-  else document.querySelector("#ask input").placeholder = "Requested: " + text;
+  if (busy) { status.textContent = "A request is already being submitted. Try again shortly."; return false; }
+  busy = true;
+  ask.q.readOnly = true;
+  status.textContent = "Sending request…";
+  try {
+    const r = await fetch("/_act", {method: "POST", body: new URLSearchParams({...LW, kind, text})});
+    if (!r.ok) throw new Error(await r.text());
+    const j = await r.json();
+    if (j.manual) {
+      prompt("No agent connection. Copy this into the agent chat:", j.msg);
+      status.textContent = "Manual handoff required: paste the request into your agent chat.";
+      return false;
+    }
+    status.textContent = "Request submitted.";
+    if (j.go) location.href = j.go;
+    return true;
+  } catch (error) {
+    status.textContent = `Could not send request: ${error.message}. Try again.`;
+    return false;
+  } finally {
+    busy = false;
+    ask.q.readOnly = false;
+  }
 }
-const ask = document.getElementById("ask"), sel = document.getElementById("sel");
-ask.addEventListener("submit", e => {
+const ask = document.getElementById("ask"), sel = document.getElementById("sel"), status = document.getElementById("ask-status");
+let busy = false;
+ask.addEventListener("submit", async e => {
   e.preventDefault();
   const q = ask.q.value.trim();
-  if (q) { act(e.submitter?.value || "ask", q); ask.q.value = ""; }
+  if (q && await act(e.submitter?.value || "ask", q) && ask.q.value.trim() === q) ask.q.value = "";
 });
 document.addEventListener("mouseup", e => {
   if (e.target === sel) return;

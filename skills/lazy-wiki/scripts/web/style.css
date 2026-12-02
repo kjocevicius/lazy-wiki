@@ -15,6 +15,7 @@ button{background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6
 #context-root{color:#b1bac4;font-size:12px;overflow-wrap:anywhere;min-width:0;margin-right:auto}
 #ask{position:fixed;bottom:0;left:0;right:0;display:flex;gap:6px;margin:0;padding:10px max(12px,calc(50vw - 430px));background:#0d1117;border-top:1px solid #30363d}
 #ask input{flex:1;background:#161b22;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:6px 10px}
+#ask-status:not(:empty){position:fixed;bottom:54px;right:12px;z-index:3;max-width:min(36em,90vw);margin:0;padding:6px 10px;background:#21262d;border:1px solid #30363d;border-radius:6px}
 #sel{position:absolute;z-index:9}
 #lint{background:#3b2e00;border:1px solid #9e6a03;border-radius:6px;padding:6px 10px;margin:8px 0}
 nav{font-size:13px;margin-top:24px;border-top:1px solid #30363d}nav ul{padding-left:1.2em}
