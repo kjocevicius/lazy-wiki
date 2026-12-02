@@ -35,6 +35,16 @@ first and configure your agent as a target. Then run
 (SSH access is needed because this repo is private) and `skillshare sync`. Start a
 new agent session after syncing.
 
+Skillshare may show audit findings for this skill. For example, Skillshare 0.18.3
+flagged the phrase “Dig deeper” as potential DNS exfiltration, JavaScript regular
+expression `.exec()` calls in the bundled `marked.min.js` as dynamic execution,
+and Python subprocess calls used for agent integration, Git, and tests. The
+install gate uses a severity threshold; the aggregate risk score is reported
+separately. The threshold can vary with configuration or command.
+Inspect the current output with `skillshare audit lazy-wiki`; findings and behavior
+can change with the skill and the auditor. These examples are not a security audit
+of every operation or dependency.
+
 `./install.sh` installs or updates the plugin in every agent below that is on PATH. It installs from the remote repo, so push first.
 
 The pi, omp, Claude Code, Codex, and Cursor installs below include the skill.
