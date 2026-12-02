@@ -45,7 +45,32 @@ Inspect the current output with `skillshare audit lazy-wiki`; findings and behav
 can change with the skill and the auditor. These examples are not a security audit
 of every operation or dependency.
 
-`./install.sh` installs or updates the plugin in every agent below that is on PATH. It installs from the remote repo, so push first.
+`./install.sh` installs or updates pi, omp, Claude Code, and Codex plugins found
+on PATH. For Cursor it adds or updates the marketplace; install the plugin in a
+Cursor session. The script installs from the remote repo, so push first. OpenCode
+uses the separate setup below.
+
+### Managed development environment
+
+Install [mise](https://mise.jdx.dev/getting-started.html), then from this checkout:
+
+```bash
+mise trust
+mise install
+mise run setup
+mise run test
+```
+
+`mise.toml` pins Node.js, Python, and uv. The setup task uses `uv.lock` to
+create `.venv` with the optional ACP SDK and `package-lock.json` to install the
+OpenCode plugin's JavaScript dependency. Use `mise exec -- <command>` to run
+other commands with those tool versions. The ordinary session-based page server
+uses only Python's standard library; the ACP SDK is needed for standalone mode.
+
+Agent plugins can be launched from other repositories, where this checkout's
+mise configuration is not active. Those agents still need Python 3.12 or later
+on their own `PATH`; activate mise or otherwise make a suitable Python available
+when starting the agent.
 
 The pi, omp, Claude Code, Codex, and Cursor installs below include the skill.
 If you install a plugin, do not also sync lazy-wiki to that agent via skillshare.
@@ -124,8 +149,8 @@ Keep `"hooks": {}` in `.cursor-plugin/plugin.json` so Cursor does not load Claud
 ### OpenCode
 
 OpenCode 1.x can use the skill with the native plugin. Keep a checkout of this
-repository on disk, install its JavaScript dependency with `npm install` in that
-checkout, and install/sync the skill to OpenCode with Skillshare as above. Add the
+repository on disk, run `mise run setup` in that checkout, and install/sync the
+skill to OpenCode with Skillshare as above. Add the
 plugin to `~/.config/opencode/opencode.json` (merge it into an existing `plugin`
 array if present):
 
@@ -148,11 +173,12 @@ OpenCode 2.x uses a different plugin API and is not supported by this plugin.
 
 ## Open a wiki without the original chat
 
-Install the optional Python SDK in a virtual environment. From the repository the wiki documents, run these commands with the path to your lazy-wiki checkout.
+After running the managed setup above, run this from the repository the wiki
+documents, substituting the path to your lazy-wiki checkout:
 
 ```bash
-python3 -m pip install 'agent-client-protocol>=1,<2'
-python3 /path/to/lazy-wiki/skills/lazy-wiki/scripts/lazy_wiki.py --acp omp --topic my-topic
+/path/to/lazy-wiki/.venv/bin/python \
+  /path/to/lazy-wiki/skills/lazy-wiki/scripts/lazy_wiki.py --acp omp --topic my-topic
 ```
 
 Select an installed agent or adapter for `--acp`.
@@ -176,12 +202,8 @@ When you launch from an existing agent, the plugin sends requests to that sessio
 
 ## Test
 
-`python3 skills/lazy-wiki/scripts/test_lazy_wiki.py`
-
-If Node.js is installed, also run `node skills/lazy-wiki/scripts/test_actions.js`
-and `node skills/lazy-wiki/scripts/test_search.js` to check browser behavior.
-Run `npm install`, then `node --test skills/lazy-wiki/scripts/test_opencode.mjs`
-to check OpenCode request routing.
+`mise run test` runs the Python suite with the optional ACP dependencies and all
+JavaScript tests. Run `mise run setup` first to install locked dependencies.
 
 `LAZY_WIKI_NO_OPEN=1` keeps the server from opening a browser.
 

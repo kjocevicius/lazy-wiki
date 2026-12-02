@@ -1,0 +1,9 @@
+[project]
+name = "lazy-wiki"
+version = "0.8.15"
+description = "On-demand wiki pages for exploring an existing system"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.optional-dependencies]
+acp = ["agent-client-protocol>=1,<2"]

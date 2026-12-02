@@ -1,0 +1,20 @@
+[tools]
+node = "24.12.0"
+python = "3.13.5"
+uv = "0.13.1"
+
+[env]
+UV_PYTHON = { value = "{{ tools.python.path }}/bin/python", tools = true }
+
+[tasks.setup]
+description = "Install locked Python and JavaScript dependencies"
+run = ["uv sync --locked --extra acp", "npm ci"]
+
+[tasks.test]
+description = "Run Python and JavaScript tests"
+run = [
+  "uv run --locked --extra acp python skills/lazy-wiki/scripts/test_lazy_wiki.py",
+  "node skills/lazy-wiki/scripts/test_actions.js",
+  "node skills/lazy-wiki/scripts/test_search.js",
+  "node --test skills/lazy-wiki/scripts/test_opencode.mjs",
+]
