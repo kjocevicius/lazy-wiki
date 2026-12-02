@@ -13,21 +13,27 @@ const copy = {addEventListener() {}};
 const close = {addEventListener() {}};
 const page = {hidden: true};
 const handoffStatus = {textContent: ""};
+const events = {};
+const article = {contains: node => node === "article"};
+let selection = {toString: () => "chosen text", anchorNode: "article", focusNode: "article", rangeCount: 1};
 const storage = new Map();
 const sessionStorage = {getItem: key => storage.get(key) || null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key)};
 const handlers = {};
 const form = {q: input, addEventListener: (event, fn) => handlers[event] = fn};
-const sel = {addEventListener() {}};
+const sel = {dataset: {}, addEventListener() {}};
 const document = {
   getElementById: id => ({ask: form, sel, "ask-status": status, handoff, "handoff-request": request, "handoff-copy": copy, "handoff-close": close, "handoff-page": page, "handoff-status": handoffStatus})[id],
-  addEventListener() {}, querySelectorAll: () => [], querySelector: () => input,
+  addEventListener: (event, fn) => events[event] = fn, querySelectorAll: () => [], querySelector: selector => selector === "article" ? article : input,
 };
 let response;
 const context = {document, LW: {}, URLSearchParams, fetch: async () => response,
-  location: {pathname: "/t/"}, sessionStorage, window: {addEventListener() {}}, alert() {}, prompt() {}};
+  location: {pathname: "/t/"}, sessionStorage, window: {addEventListener() {}}, getSelection: () => selection, alert() {}, prompt() {}};
 vm.createContext(context);
 vm.runInContext(handoffSource, context);
 vm.runInContext(source, context);
+assert.ok(events.selectionchange, "keyboard selections update the Create page control");
+events.selectionchange();
+assert.equal(sel.dataset.text, "chosen text");
 async function submit() {
   handlers.submit({preventDefault() {}, submitter: {value: "change"}});
   await new Promise(resolve => setImmediate(resolve));
