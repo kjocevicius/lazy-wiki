@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
-const source = fs.readFileSync(__dirname + "/web/search.js", "utf8");
+const source = fs.readFileSync(__dirname + "/../src/lazy_wiki/web/search.js", "utf8");
 const storage = new Map();
 const sessionStorage = {getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key)};
 function page() {

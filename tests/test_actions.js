@@ -3,8 +3,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 
-const source = fs.readFileSync(__dirname + "/web/actions.html", "utf8").split("<script>")[1].split("</script>")[0];
-const handoffSource = fs.readFileSync(__dirname + "/web/handoff.html", "utf8").split("<script>")[1].split("</script>")[0];
+const source = fs.readFileSync(__dirname + "/../src/lazy_wiki/web/actions.html", "utf8").split("<script>")[1].split("</script>")[0];
+const handoffSource = fs.readFileSync(__dirname + "/../src/lazy_wiki/web/handoff.html", "utf8").split("<script>")[1].split("</script>")[0];
 const input = {value: "How does this work?"};
 const status = {textContent: ""};
 const handoff = {hidden: true};

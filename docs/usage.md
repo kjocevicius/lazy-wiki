@@ -8,17 +8,15 @@ paste the displayed `[lazy-wiki] ...` request into that chat.
 ## Reopen without the original chat
 
 Use a standalone server with an Agent Client Protocol (ACP) adapter to generate
-pages without the original chat. Install [uv](https://docs.astral.sh/uv/getting-started/installation/)
-and an adapter from the table below. From the repository the wiki documents, run:
+pages without the original chat. [Install the CLI with `--acp`](install.md) and
+install an adapter from the table below. From the repository the wiki documents, run:
 
 ```bash
-uv run --locked --script \
-  /path/to/installed/lazy-wiki/scripts/acp_server.py --acp omp --topic my-topic
+lwiki serve --acp omp --topic my-topic
 ```
 
-In a checkout, the script is under `skills/lazy-wiki/scripts/`. The topic must
-already have an `index.md`. uv selects Python and installs the script's locked
-dependencies in an isolated environment; the first run may download them.
+The topic must already have an `index.md`. To open the topic list without an ACP
+adapter, run `lwiki serve`. Use `lwiki status` to check a running server.
 
 | `--acp` value | Command on `PATH` |
 | --- | --- |

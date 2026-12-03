@@ -8,7 +8,7 @@ The plugin bundles the skill. It does not start a monitor.
 Run the server as a foreground command through Codex's execution tool:
 
 ```bash
-python3 <this-skill>/scripts/lazy_wiki.py --topic <topic>
+lwiki serve --topic <topic>
 ```
 
 Use `exec_command` with a short `yield_time_ms` (for example, `1000`) to obtain a persistent `session_id`.
@@ -16,7 +16,7 @@ Keep that execution session running after the initial reply. Retain its ID for d
 Do not use `nohup`, `&`, or a detached shell: the execution environment can clean up those child processes.
 If the command exits instead of returning a session ID, inspect its output before sharing a URL.
 
-In a separate execution call, run `python3 <this-skill>/scripts/wiki_cli.py status <topic> --wait 10` (omit the topic for browsing).
+In a separate execution call, run `lwiki status <topic> --wait 10` (omit the topic for browsing).
 Share the returned URL only after the readiness check succeeds. A startup log or pidfile alone does not prove availability.
 If localhost access is blocked, request the required execution permission and retry the check.
 If the server stops, restart it in a persistent session and check the URL again.

@@ -24,17 +24,16 @@ pinned tools.
 Run `mise run fix` to apply safe Ruff and Oxlint fixes, then rerun lint to check
 for findings that need manual changes.
 
-The server uses only the Python standard library when ACP is unavailable or
-disabled. The ACP runtime ships with its own uv script lock and can run without `.venv`. When
-updating ACP dependencies, refresh both [`uv.lock`](../uv.lock) and
-[`acp_server.py.lock`](../skills/lazy-wiki/scripts/acp_server.py.lock).
-
-If you launch an agent from outside this checkout, this repo's mise config may
-not be active. Make sure the agent still has Python 3.12 or later on its `PATH`.
+`uv run lwiki --help` exercises the editable CLI. `uv build` builds a source
+distribution and wheel. The base CLI has no third-party runtime dependencies;
+install the `acp` extra for standalone generation. Update `uv.lock` when Python
+dependencies change.
 
 ## Install from a local checkout
 
-Replace `~/code/lazy-wiki` with your checkout path.
+Replace `~/code/lazy-wiki` with your checkout path. Put the editable CLI on your
+agent's `PATH` with `uv tool install --editable ~/code/lazy-wiki`, or launch
+the agent with the checkout's `.venv/bin` on `PATH`.
 
 | Agent | Local setup |
 | --- | --- |
@@ -47,8 +46,10 @@ Replace `~/code/lazy-wiki` with your checkout path.
 
 ## Repository layout
 
-- [`skills/lazy-wiki/`](../skills/lazy-wiki/) — skill instructions, agent
-  references, server and CLI scripts, and browser assets.
+- [`src/lazy_wiki/`](../src/lazy_wiki/) — installable CLI, server, browser assets,
+  and the shared page-format rules.
+- [`skills/lazy-wiki/`](../skills/lazy-wiki/) — skill instructions and host references.
+- [`tests/`](../tests/) — CLI, installer, server, and host regression tests.
 - [`extensions/`](../extensions/) — pi/omp extension (`lazy_wiki_start`,
   `/lazy-wiki`) and OpenCode plugin.
 - [`.claude-plugin/`](../.claude-plugin/) and [`monitors/`](../monitors/) —

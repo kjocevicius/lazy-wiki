@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "lazy-wiki-status": {
-      "command": "python3",
-      "args": ["-u", "skills/lazy-wiki/scripts/codex_status.py"],
+      "command": "lwiki",
+      "args": ["codex-status"],
       "cwd": ".",
       "env_vars": ["LAZY_WIKI_ROOT"]
     }

@@ -6,11 +6,9 @@ import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-const SCRIPT = fileURLToPath(new URL("../skills/lazy-wiki/scripts/lazy_wiki.py", import.meta.url));
-// Same as default_root() in lazy_wiki.py; getcwd() there is the real path.
+// Same as default_root() in the CLI; getcwd() there is the real path.
 const defaultRoot = (cwd: string) => join(homedir(), ".lazy-wiki", realpathSync(cwd).replace(/[^A-Za-z0-9-]/g, "-"));
 const link = (url: string) => `\x1b]8;;${url}\x07${url}\x1b]8;;\x07`; // omp drops OSC 8 from setStatus, so status lives in the widget
 const widget = (url: string, last = "") => [`wiki ● ${link(url)}${last}`];
@@ -37,7 +35,7 @@ export default function (pi: ExtensionAPI) {
 	const start = (ctx: ExtensionContext, topic?: string) => {
 		const { promise, resolve, reject } = Promise.withResolvers<string>();
 		const host = "setInterval" in ctx && typeof ctx.setInterval === "function" ? "omp" : "pi";
-		const proc = spawn("python3", [SCRIPT, "--notify-stdout", "--stream-stdin", "--agent", host,
+		const proc = spawn("lwiki", ["serve", "--notify-stdout", "--stream-stdin", "--host", host,
 			...(topic ? ["--topic", topic] : [])], {
 			cwd: ctx.cwd,
 			stdio: ["pipe", "pipe", "pipe"],
@@ -70,8 +68,10 @@ export default function (pi: ExtensionAPI) {
 			child = ready = undefined;
 			if (ctx.hasUI) ctx.ui.setWidget("lazy-wiki", undefined);
 		};
-		proc.on("error", (e) => gone(String(e)));
-		proc.on("exit", (code) => gone(`lazy_wiki.py exited (${code}): ${lastErr}`));
+		proc.on("error", (e) => gone((e as NodeJS.ErrnoException).code === "ENOENT"
+			? "Could not start lwiki. Install the CLI and put it on the agent's PATH (see docs/install.md)."
+			: String(e)));
+		proc.on("exit", (code) => gone(`lwiki serve exited (${code}): ${lastErr}`));
 		return promise;
 	};
 
@@ -120,7 +120,7 @@ export default function (pi: ExtensionAPI) {
 		handler: async (args: string, ctx: ExtensionContext) => send(ctx, `Use the lazy-wiki skill. ${args}`.trim()),
 	});
 
-	// Servers started elsewhere (a headless subagent, another shell) are found via the pidfile lazy_wiki.py writes.
+	// Servers started elsewhere (a headless subagent, another shell) are found via the pidfile lwiki writes.
 	let timer: NodeJS.Timeout | undefined;
 	let watched: string | undefined;
 	pi.on("session_start", (_e, ctx: ExtensionContext) => {

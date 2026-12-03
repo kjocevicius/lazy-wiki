@@ -5,8 +5,8 @@ import json
 import sys
 from pathlib import Path
 
-from wiki_roots import storage_root
-from wiki_status import read_pidfile
+from .wiki_roots import storage_root
+from .wiki_status import read_pidfile
 
 URI = "ui://lazy-wiki/status"
 TOOL = {

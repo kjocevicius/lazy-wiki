@@ -10,8 +10,8 @@ from concurrent.futures import CancelledError
 from contextlib import AsyncExitStack
 from pathlib import Path
 
-from pages import publish, stub_source
-from wiki_roots import workspace_commit
+from .pages import publish, stub_source
+from .wiki_roots import workspace_commit
 
 COMMANDS = {
     "pi": ("pi-acp",),
@@ -24,7 +24,7 @@ COMMANDS = {
 TIMEOUT = 300
 DRAFT_LIMIT = 128 * 1024
 PAGE_START = re.compile(r"(?m)^# ")
-FORMAT = Path(__file__).resolve().parents[1] / "references" / "page-format.md"
+FORMAT = Path(__file__).with_name("page-format.md")
 
 
 def page_prompt(request, original=None):

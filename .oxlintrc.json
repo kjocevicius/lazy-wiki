@@ -1,3 +1,3 @@
 {
-  "ignorePatterns": ["skills/lazy-wiki/scripts/marked.min.js"]
+  "ignorePatterns": ["src/lazy_wiki/marked.min.js"]
 }

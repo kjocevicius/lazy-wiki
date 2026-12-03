@@ -3,8 +3,8 @@ import {test} from "node:test";
 import {mkdtemp, mkdir, writeFile, rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {createQueue} from "../../../extensions/opencode-core.mjs";
-import plugin from "../../../extensions/opencode.mjs";
+import {createQueue} from "../extensions/opencode-core.mjs";
+import plugin from "../extensions/opencode.mjs";
 
 test("requests wait for the originating session and are delivered one at a time", async () => {
   let busy = true;

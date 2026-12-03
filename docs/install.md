@@ -1,39 +1,45 @@
 # Install lazy-wiki
 
-The page server needs Python 3.12 or later on the agent's `PATH`. Remote installs
-require SSH access to the private GitHub repository. Start a new agent session
-after installing or updating.
+## Quick install
 
-The pi, omp, Claude Code, Codex, and Cursor plugins include the skill. If you
-install one of those plugins, skip the Skillshare install for that agent.
-OpenCode uses both the skill and the plugin.
-
-## Skillshare
-
-If you're new to Skillshare, run `skillshare init` and configure your agent as a
-target. Then install and sync:
+On macOS or Linux, sign in with `gh auth login` and make sure Git can access
+`git@github.com:kjocevicius/lazy-wiki` over SSH. The script download needs
+authentication because the repository is private.
 
 ```bash
-skillshare install kjocevicius/lazy-wiki/skills/lazy-wiki -g
-skillshare sync
+(token=$(gh auth token) && script=$(printf 'Authorization: Bearer %s\n' "$token" | curl -fsSL -H @- -H 'Accept: application/vnd.github.raw+json' 'https://api.github.com/repos/kjocevicius/lazy-wiki/contents/install.sh?ref=main') && bash -c "$script" --)
 ```
 
-For other hosts, install the [`lazy-wiki` skill](../skills/lazy-wiki/) where your
-agent loads skills. Keep the agent chat available for manual browser requests.
+The installer installs `lwiki` using uv (it installs uv if needed) and lets you
+choose which detected agents to set up. Press Enter to install only the CLI.
+In a checkout you can run `bash install.sh`; it still installs from GitHub.
+For automation, add flags after `--` in the one-liner, or pass them directly to
+`install.sh`:
 
-To inspect Skillshare findings, run `skillshare audit lazy-wiki`. Skillshare
-0.18.3 flagged “Dig deeper” as potential DNS exfiltration, `.exec()` regex calls
-in the bundled Markdown renderer as dynamic execution, and Python subprocess
-calls used for agent integration, Git, and tests. The install gate uses a severity
-threshold, which can vary by configuration or command. The aggregate score is
-reported separately.
+```bash
+bash install.sh --agent codex --agent opencode
+bash install.sh --cli-only --acp
+```
 
-## Plugin installs
+`--acp` includes the optional SDK for standalone [ACP generation](usage.md#reopen-without-the-original-chat).
+If the installer prints a PATH hint, follow it before starting a new agent
+session. Verify the CLI with `lwiki --version`. Rerun the installer to update
+the CLI and selected integrations; pass `--acp` again if you use it.
 
-From a checkout, [`./install.sh`](../install.sh) installs or updates pi, omp,
-Claude Code, and Codex plugins for agents on `PATH`. It also sets up the Cursor
-marketplace; finish the install in a Cursor session. The script pulls from the
-remote repository, so push local changes first if you want it to pick them up.
+## Install the CLI manually
+
+```bash
+uv tool install 'lazy-wiki @ git+ssh://git@github.com/kjocevicius/lazy-wiki.git@main'
+```
+
+Use `lazy-wiki[acp]` in the requirement to include ACP. The package requires
+Python 3.12 or later. You can also install it with `pipx install` using the same
+quoted requirement and a compatible Python interpreter.
+
+## Agent setup
+
+The pi, omp, Claude Code, Codex, and Cursor plugins include the skill. These are
+the manual setup steps if you didn't select an agent in the installer.
 
 ### pi
 
@@ -92,11 +98,15 @@ In an `agent` session, use `/plugin` to install `lazy-wiki`. Then invoke
 
 ### OpenCode
 
-The native plugin supports OpenCode 1.x. OpenCode 2.x uses a different plugin API.
+Selecting `opencode` in the installer copies the skill to
+`${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/lazy-wiki`. This works without
+the native plugin: copy browser follow-ups into chat when prompted.
+
+For automatic browser handoff on OpenCode 1.x, also install the native plugin:
 
 1. Keep a checkout of this repository and run `mise run setup` there after
    [installing the pinned tools](development.md#setup-and-tests).
-2. [Install and sync the skill](#skillshare) to OpenCode.
+2. Make sure the OpenCode skill is installed and `lwiki` is on `PATH`.
 3. Add the plugin to `~/.config/opencode/opencode.json`, merging it into any
    existing `plugin` array:
 
@@ -112,3 +122,9 @@ Restart OpenCode and ask it to use lazy-wiki. Keep the checkout and its
 session is busy. If a request stalls, the waiting page offers a copyable request;
 for edits, see **Recover submitted changes**. Check the original conversation
 before resubmitting because the request may still be queued.
+
+### Other agents
+
+Install the [`lazy-wiki` skill](../skills/lazy-wiki/) where your agent loads
+skills (manually or with a skill manager such as Skillshare). The skill needs
+`lwiki` on `PATH`. Keep the agent chat available for manual browser requests.

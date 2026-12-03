@@ -9,7 +9,7 @@ import time
 from dataclasses import dataclass
 from urllib.parse import urlencode
 
-from pages import FOOTER, NAME, checked_page
+from .pages import FOOTER, NAME, checked_page
 
 
 @dataclass(frozen=True)

@@ -1,17 +1,15 @@
 #!/usr/bin/env python3
-"""Run: python3 test_lazy_wiki.py"""
+"""Runtime and host-session regression tests."""
 
 import importlib.util
 import json
 import os
 import re
 import shlex
-import shutil
 import subprocess
 import sys
 import tempfile
 import time
-import tomllib
 import unittest
 import urllib.error
 import urllib.parse
@@ -19,14 +17,12 @@ import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
-import codex_status
-import agent
-import lazy_wiki
-from pages import link_selection, publish
+from lazy_wiki import agent, codex_status, server as lazy_wiki
+from lazy_wiki.pages import link_selection, publish
 
 DEPTH = "\n## Details\n1. Evidence.\n\n## Dig deeper\n1. [Why?](stub)\n2. [How?](stub)\n"
 
-SCRIPT = Path(__file__).with_name("lazy_wiki.py")
+CLI = [sys.executable, "-m", "lazy_wiki"]
 ENV = {k: v for k, v in os.environ.items() if k not in ("OMPCODE", "HC_TERMINAL_ID", "CODEX_THREAD_ID", "CURSOR_AGENT", "CLAUDECODE", "OPENCODE")}
 
 
@@ -62,16 +58,17 @@ class LazyWiki(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             subprocess.run(["git", "init", "-q", folder], check=True)
             root = Path(folder) / "wiki"
-            result = subprocess.run([sys.executable, str(SCRIPT.with_name("wiki_cli.py")),
+            result = subprocess.run([*CLI,
                                      "--root", str(root), "prepare", "a-topic"],
                                     cwd=folder, capture_output=True, text=True)
             self.assertIn("not git-ignored", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
             self.assertFalse(root.exists())
 
     def test_cli_resolves_a_linked_stub_to_its_question(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder).resolve()
-            command = [sys.executable, str(SCRIPT.with_name("wiki_cli.py")), "--root", folder]
+            command = [*CLI, "--root", folder]
             def cli(*args, check=True):
                 return subprocess.run([*command, *args], cwd=root, capture_output=True, text=True, check=check)
 
@@ -88,7 +85,7 @@ class LazyWiki(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder).resolve()
             def cli(*args, check=True):
-                result = subprocess.run([sys.executable, str(SCRIPT.with_name("wiki_cli.py")), "--root", str(root / "wiki.md store"),
+                result = subprocess.run([*CLI, "--root", str(root / "wiki.md store"),
                                          *args], cwd=root, capture_output=True, text=True, check=check)
                 return json.loads(result.stdout) if check else result
 
@@ -131,7 +128,7 @@ class LazyWiki(unittest.TestCase):
 
     def test_status_returns_the_ready_topic_url_and_wake_mode(self):
         p = self.start("--notify-stdout")
-        result = subprocess.run([sys.executable, str(SCRIPT.with_name("wiki_cli.py")), "--root", str(self.root),
+        result = subprocess.run([*CLI, "--root", str(self.root),
                                  "status", "t", "--pid", str(p.pid)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["url"], self.url + "t/")
@@ -154,34 +151,25 @@ class LazyWiki(unittest.TestCase):
             topic = root / "topic"
             topic.mkdir(parents=True)
             (topic / "index.md").write_text(f"# Topic\nSee `source.py:1`.\n\ncommit {before}\n")
-            result = subprocess.run([sys.executable, str(SCRIPT.with_name("wiki_cli.py")), "--root", str(root),
+            result = subprocess.run([*CLI, "--root", str(root),
                                      "resume", "topic"], cwd=workspace, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout)["possibly_stale"], {"index.md": ["source.py"]})
 
-    @unittest.skipUnless((SCRIPT.parents[3] / "mise.toml").is_file(), "mise config not available in skill-only install")
-    def test_standalone_python_matches_managed_runtime(self):
-        entry = SCRIPT.with_name("acp_server.py")
-        metadata = entry.read_text().split("# /// script\n", 1)[1].split("# ///\n", 1)[0]
-        script = tomllib.loads("\n".join(line.removeprefix("# ") for line in metadata.splitlines()))
-        mise = tomllib.loads((SCRIPT.parents[3] / "mise.toml").read_text())
-        self.assertEqual(script["requires-python"], f'=={mise["tools"]["python"]}')
-
-    def test_missing_acp_sdk_explains_uv_entry_point(self):
+    def test_missing_acp_sdk_explains_the_optional_extra(self):
         with tempfile.TemporaryDirectory() as root:
-            result = subprocess.run([sys.executable, "-S", str(SCRIPT), "--root", root, "--no-open", "--acp-command", shlex.quote(sys.executable)], cwd=root, env={**ENV, "PATH": root}, capture_output=True, text=True, timeout=10)
+            code = ("import sys; sys.modules['acp'] = None; "
+                    "from lazy_wiki.cli import main; main()")
+            result = subprocess.run([sys.executable, "-c", code, "serve", "--root", root, "--no-open",
+                                     "--acp-command", shlex.quote(sys.executable)], cwd=root, env={**ENV, "PATH": root},
+                                    capture_output=True, text=True, timeout=10)
             self.assertNotEqual(result.returncode, 0)
-            self.assertIn("uv run --locked --script", result.stderr)
-            self.assertIn("acp_server.py", result.stderr)
+            self.assertIn("install lazy-wiki[acp]", result.stderr)
 
-    @unittest.skipUnless(shutil.which("uv"), "uv is unavailable")
-    def test_installed_skill_can_start_acp_with_locked_uv_dependencies(self):
+    @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
+    def test_cli_generates_a_page_with_acp_outside_the_checkout(self):
         with tempfile.TemporaryDirectory() as folder:
             base = Path(folder)
-            skill = base / "installed-skill"
-            shutil.copytree(SCRIPT.parent.parent, skill, ignore=shutil.ignore_patterns("__pycache__"))
-            entry = skill / "scripts" / "acp_server.py"
-            self.assertTrue(entry.is_file(), "installed skill must include the uv ACP entry point")
             root = base / "wiki"
             (root / "topic").mkdir(parents=True)
             (root / "topic" / "index.md").write_text("# Topic\n[detail](detail.md)\n")
@@ -199,8 +187,9 @@ for line in sys.stdin:
     else: result = {}
     print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
 ''')
-            env = {**ENV, "UV_OFFLINE": "1", "UV_PYTHON": sys.executable}
-            process = subprocess.Popen(["uv", "run", "--locked", "--script", str(entry), "--root", str(root), "--no-open", "--acp-command", shlex.join([sys.executable, str(adapter)])], cwd=base, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            process = subprocess.Popen([*CLI, "serve", "--root", str(root), "--no-open", "--acp-command",
+                                        shlex.join([sys.executable, str(adapter)])], cwd=base, env=ENV,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             try:
                 url = server_url(process)
                 self.assertEqual(get(url + "topic/detail.md")[0], 202)
@@ -222,7 +211,7 @@ for line in sys.stdin:
                     process.communicate()
 
     def test_opencode_acp_is_available_by_name(self):
-        from acp_writer import COMMANDS
+        from lazy_wiki.acp_writer import COMMANDS
         self.assertIn("opencode", COMMANDS)
         self.assertEqual(COMMANDS["opencode"], ("opencode", "acp"))
         self.assertEqual(lazy_wiki.AGENT_NAMES["opencode"], "OpenCode")
@@ -243,11 +232,11 @@ for line in sys.stdin:
         (self.root / "t" / "index.md").write_text("# T\n[deeper](a.md) [ext](https://x.dev)\n")
         if context_roots:
             (self.root / "metadata.json").write_text(json.dumps({"context-roots": [str(root) for root in context_roots]}))
-        entry = [SCRIPT]
+        entry = [*CLI, "serve"]
         if immediate_rewake:
-            entry = ["-c", f"import sys; sys.path.insert(0, {str(SCRIPT.parent)!r}); "
-                     "import lazy_wiki; lazy_wiki.REWAKE_S = 0; lazy_wiki.main()"]
-        p = subprocess.Popen([sys.executable, *entry, "--root", self.root, "--no-open", *args], env=env, text=True,
+            entry = [sys.executable, "-c", "from lazy_wiki import server; server.REWAKE_S = 0; "
+                     "from lazy_wiki.cli import main; main()", "serve"]
+        p = subprocess.Popen([*entry, "--root", self.root, "--no-open", *args], env=env, text=True,
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(p.communicate)  # runs after kill: reaps and closes pipes
         self.addCleanup(p.kill)
@@ -358,7 +347,7 @@ for line in sys.stdin:
     def test_previous_server(self):
         self.start()
         first = (self.root / "server.pid").read_text().split("\n")[:2]
-        p = subprocess.Popen([sys.executable, SCRIPT, "--root", self.root, "--no-open"], env=ENV, text=True,
+        p = subprocess.Popen([*CLI, "serve", "--root", self.root, "--no-open"], env=ENV, text=True,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(p.communicate)
         self.addCleanup(p.kill)
@@ -370,7 +359,7 @@ for line in sys.stdin:
         repo = Path(tempfile.mkdtemp())
         subprocess.run(["git", "init", "-q", repo], check=True)
         env = {**ENV, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "XDG_CONFIG_HOME": str(repo)}  # no user ignores
-        r = subprocess.run([sys.executable, SCRIPT, "--root", "local_docs/lazy-wiki", "--no-open"], cwd=repo, env=env, capture_output=True, text=True, timeout=10)
+        r = subprocess.run([*CLI, "serve", "--root", "local_docs/lazy-wiki", "--no-open"], cwd=repo, env=env, capture_output=True, text=True, timeout=10)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("not git-ignored", r.stderr)
         self.assertFalse((repo / "local_docs").exists())
@@ -379,7 +368,7 @@ for line in sys.stdin:
         home, cwd = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp()).resolve()
         (cwd / "local_docs/lazy-wiki/old").mkdir(parents=True)  # old default root: moved over
         (cwd / "local_docs/lazy-wiki/old/index.md").write_text("# Old\n")
-        p = subprocess.Popen([sys.executable, SCRIPT, "--no-open"], cwd=cwd, env={**ENV, "HOME": str(home)},
+        p = subprocess.Popen([*CLI, "serve", "--no-open"], cwd=cwd, env={**ENV, "HOME": str(home)},
                              text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(p.communicate)
         self.addCleanup(p.kill)
@@ -420,7 +409,7 @@ for line in sys.stdin:
             env = {**ENV, "HOME": str(storage.parent)}
             for key in ("LAZY_WIKI_ROOT", "XDG_CONFIG_HOME"):
                 env.pop(key, None)
-            with subprocess.Popen([sys.executable, SCRIPT, "--no-open"], cwd=main, env=env, text=True,
+            with subprocess.Popen([*CLI, "serve", "--no-open"], cwd=main, env=env, text=True,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
                 try:
                     url = server_url(process)
@@ -431,7 +420,7 @@ for line in sys.stdin:
                     self.assertIn(f"Context root <code>{worktree}</code>", get(url + route)[1])
                     self.assertIn("# Worktree child", get(url + route + "child.md")[1])
                     self.assertEqual(get(url + route + "missing.md")[0], 404)
-                    resolve = [sys.executable, str(SCRIPT.with_name("wiki_cli.py")), "resolve", f"generate {topic / 'missing.md'}"]
+                    resolve = [*CLI, "resolve", f"generate {topic / 'missing.md'}"]
                     blocked = subprocess.run(resolve, cwd=main, env=env, capture_output=True, text=True)
                     self.assertIn("Wiki is not writable", blocked.stderr)
                     self.assertEqual(json.loads(metadata.read_text()), {
@@ -741,7 +730,7 @@ class CodexStatus(unittest.TestCase):
             root = workspace / "wiki"
             root.mkdir(parents=True)
             (root / "server.pid").write_text(f"{os.getpid()}\nhttp://127.0.0.1:12345/\n")
-            process = subprocess.Popen([sys.executable, SCRIPT.with_name("codex_status.py")],
+            process = subprocess.Popen([*CLI, "codex-status"],
                                        env={**ENV, "LAZY_WIKI_ROOT": "wiki"}, text=True,
                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             self.addCleanup(process.communicate)
@@ -780,7 +769,7 @@ class CodexStatus(unittest.TestCase):
             pidfile = root / "server.pid"
             pidfile.write_text(f"{os.getpid()}\nhttp://127.0.0.1:12345/\n")
             self.assertEqual(codex_status.server_status(cwd), "http://127.0.0.1:12345/")
-            with patch("wiki_status.os.kill", side_effect=ProcessLookupError):
+            with patch("lazy_wiki.wiki_status.os.kill", side_effect=ProcessLookupError):
                 self.assertIsNone(codex_status.server_status(cwd))
             for content in ("broken", "0\nhttp://127.0.0.1:12345/", f"{os.getpid()}\nhttps://example.com/",
                             f"{os.getpid()}\nhttp://127.0.0.1:65536/"):

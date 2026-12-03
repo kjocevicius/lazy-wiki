@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from agent import log
+from .agent import log
 
 
 def default_root(workspace):

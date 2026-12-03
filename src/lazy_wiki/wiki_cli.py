@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
 """Deterministic filesystem operations for chat-driven lazy-wiki sessions."""
 
-import argparse
 import json
 import re
 import secrets
 import subprocess
+import sys
 from pathlib import Path
 
-from pages import FOOTER, checked_page, page_revision, publish, stub_source, topic_dirs, topic_title
-from wiki_request import PageRequest
-from wiki_roots import can_generate, check_not_tracked, default_root, migrate, prepare_store, related_stores, storage_root, workspace_commit
-from wiki_status import server_status, source_drift
+from .pages import FOOTER, checked_page, page_revision, publish, stub_source, topic_dirs, topic_title
+from .wiki_request import PageRequest
+from .wiki_roots import can_generate, check_not_tracked, default_root, migrate, prepare_store, related_stores, storage_root, workspace_commit
+from .wiki_status import server_status, source_drift
 
 
 def notes_path(path):
@@ -86,10 +86,7 @@ def publish_draft(root, workspace, args):
     return {"path": path, "published": saved}
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", help="override LAZY_WIKI_ROOT")
-    commands = parser.add_subparsers(dest="command", required=True)
+def add_commands(commands):
     commands.add_parser("list", help="list local topics and titles")
     commands.add_parser("prepare", help="validate storage before the first write").add_argument("topic")
     resolve = commands.add_parser("resolve", help="validate a browser or pasted request")
@@ -105,7 +102,9 @@ def main():
     status.add_argument("--pid", type=int, help="require the just-started PID")
     status.add_argument("--wait", type=int, default=0, help="maximum seconds to wait")
     commands.add_parser("resume", help="locate notes, live servers, and possibly stale pages").add_argument("topic")
-    args = parser.parse_args()
+
+
+def run(args):
     workspace = Path.cwd().resolve()
     try:
         root = storage_root(workspace, args.root)
@@ -147,9 +146,5 @@ def main():
                 with result["draft"].open("xb") as file:
                     file.write(original)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
-        parser.exit(1, f"lazy-wiki: {error}\n")
+        sys.exit(f"lazy-wiki: {error}")
     print(json.dumps(result, default=str))
-
-
-if __name__ == "__main__":
-    main()
