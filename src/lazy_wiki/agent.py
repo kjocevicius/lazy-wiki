@@ -7,7 +7,7 @@ import subprocess
 import sys
 import webbrowser
 
-MODE = "none"  # set by main(); notify() downgrades it to "none" when codex queue fails
+MODE = "none"  # set by server.serve(); notify() downgrades it to "none" when codex queue fails
 
 
 def log(msg):

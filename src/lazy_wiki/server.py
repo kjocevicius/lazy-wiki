@@ -1,6 +1,5 @@
 """lazy-wiki: serve agent-written markdown pages; ask the agent to write linked pages that don't exist yet."""
 
-import argparse
 import asyncio
 import hashlib
 import html
@@ -572,23 +571,6 @@ def write_pidfile(pidfile):
     pidfile.write_text(f"{os.getpid()}\n{URL}\n{previous}")
 
 
-def add_options(ap):
-    ap.add_argument("--root", default=argparse.SUPPRESS, help="override LAZY_WIKI_ROOT")
-    ap.add_argument("--port", type=int, default=0, help="0 picks a free port")
-    ap.add_argument("--topic", help="topic to open in the browser on startup (default: the topic list)")
-    ap.add_argument("--no-open", action="store_true", default=bool(os.environ.get("LAZY_WIKI_NO_OPEN")),
-                    help="don't open a browser (also set by env LAZY_WIKI_NO_OPEN)")
-    ap.add_argument("--notify-stdout", action="store_true",
-                    help="print requests to stdout; only when the harness watches it (omp service notify)")
-    ap.add_argument("--stream-stdin", action="store_true", help=argparse.SUPPRESS)
-    ap.add_argument("--host", "--agent", dest="host", choices=AGENT_NAMES, help="identify the host in the toolbar")
-    acp = ap.add_mutually_exclusive_group()
-    acp.add_argument("--acp", choices=COMMANDS, help="start an ACP agent for missing wiki pages")
-    acp.add_argument("--acp-command", help="override the ACP launch command, with arguments")
-    ap.add_argument("--acp-completion-only", action="store_true",
-                    help="wait for the agent to write a staged page instead of streaming its reply")
-
-
 def open_writer(args):
     command = shlex.split(args.acp_command) if args.acp_command is not None else COMMANDS[args.acp]
     if not command or not shutil.which(command[0]):
@@ -600,6 +582,7 @@ def open_writer(args):
 
 
 def serve(args):
+    """Handle `lwiki serve` (options in cli.py); blocks until the server stops."""
     global ROOT, RELATED, CONTEXT_ROOTS, LAUNCH_WORKSPACE, URL, writer, stream_stdin, agent_name, adapter_name
     workspace = Path.cwd().resolve()
     LAUNCH_WORKSPACE = workspace

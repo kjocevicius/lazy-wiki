@@ -1,31 +1,80 @@
-"""Command-line interface for lazy-wiki."""
+"""The `lwiki` command: the package's only entry point.
+
+Every subcommand and option is declared here; each subcommand's handler
+lives in the module that does the work.
+"""
 
 import argparse
+import os
 from importlib.metadata import version
 from pathlib import Path
 
-from . import server, wiki_cli
+from . import codex_status, page_commands, server
+from .acp_writer import COMMANDS
+
+
+def print_page_format(_args):
+    print(Path(__file__).with_name("page-format.md").read_text(encoding="utf-8"), end="")
+
+
+def run_codex_status(args):
+    if args.root is not None:
+        raise SystemExit("lwiki: set LAZY_WIKI_ROOT to override storage for codex-status")
+    codex_status.run()
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(prog="lwiki", description="Local, on-demand repository wikis.")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {version('lazy-wiki')}")
+    root_help = "override LAZY_WIKI_ROOT (default: a workspace directory under ~/.lazy-wiki)"
+    parser.add_argument("--root", help=root_help)
+    # Lets --root also follow the subcommand without clobbering a value given before it.
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--root", default=argparse.SUPPRESS, help=root_help)
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    def command(name, run, help):
+        sub = commands.add_parser(name, parents=[common], help=help)
+        sub.set_defaults(run=run)
+        return sub
+
+    command("list", page_commands.list_topics, "list local topics and titles")
+    command("prepare", page_commands.prepare, "validate storage before the first write").add_argument("topic")
+    resolve = command("resolve", page_commands.resolve, "validate a browser or pasted request")
+    resolve.add_argument("request")
+    resolve.add_argument("--edit", action="store_true", help="create a temporary editable copy of an existing page")
+    publish = command("publish", page_commands.publish_draft, "validate and publish a Markdown draft")
+    publish.add_argument("path")
+    publish.add_argument("draft")
+    publish.add_argument("--revision", help="revision returned by resolve for an existing page")
+    publish.add_argument("--commit", help="research commit returned by prepare or resolve")
+    status = command("status", page_commands.status, "check that the local server is ready")
+    status.add_argument("topic", nargs="?", default="")
+    status.add_argument("--pid", type=int, help="require the just-started PID")
+    status.add_argument("--wait", type=int, default=0, help="maximum seconds to wait")
+    command("resume", page_commands.resume, "locate notes, live servers, and possibly stale pages").add_argument("topic")
+
+    serve = command("serve", server.serve, "start the local wiki server")
+    serve.add_argument("--port", type=int, default=0, help="0 picks a free port")
+    serve.add_argument("--topic", help="topic to open in the browser on startup (default: the topic list)")
+    serve.add_argument("--no-open", action="store_true", default=bool(os.environ.get("LAZY_WIKI_NO_OPEN")),
+                       help="don't open a browser (also set by env LAZY_WIKI_NO_OPEN)")
+    serve.add_argument("--notify-stdout", action="store_true",
+                       help="print requests to stdout; only when the harness watches it (omp service notify)")
+    serve.add_argument("--stream-stdin", action="store_true", help=argparse.SUPPRESS)
+    serve.add_argument("--host", "--agent", dest="host", choices=server.AGENT_NAMES,
+                       help="identify the host in the toolbar")
+    acp = serve.add_mutually_exclusive_group()
+    acp.add_argument("--acp", choices=COMMANDS, help="start an ACP agent for missing wiki pages")
+    acp.add_argument("--acp-command", help="override the ACP launch command, with arguments")
+    serve.add_argument("--acp-completion-only", action="store_true",
+                       help="wait for the agent to write a staged page instead of streaming its reply")
+
+    command("page-format", print_page_format, "print the Markdown authoring rules")
+    command("codex-status", run_codex_status, "run the Codex status-line MCP provider")
+    return parser
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="lwiki", description=__doc__)
-    parser.add_argument("--version", action="version", version=f"%(prog)s {version('lazy-wiki')}")
-    parser.add_argument("--root", help="override LAZY_WIKI_ROOT (default: a workspace directory under ~/.lazy-wiki)")
-    commands = parser.add_subparsers(dest="command", required=True)
-    wiki_cli.add_commands(commands)
-    server.add_options(commands.add_parser("serve", help="start the local wiki server"))
-    commands.add_parser("page-format", help="print the Markdown authoring rules")
-    commands.add_parser("codex-status", help="run the Codex status-line MCP provider")
-    args = parser.parse_args(argv)
-    if args.command == "serve":
-        server.serve(args)
-    elif args.command == "page-format":
-        print(Path(__file__).with_name("page-format.md").read_text(encoding="utf-8"), end="")
-    elif args.command == "codex-status":
-        from .codex_status import main as codex_status
-
-        if args.root is not None:
-            parser.error("set LAZY_WIKI_ROOT to override storage for codex-status")
-        codex_status()
-    else:
-        wiki_cli.run(args)
+    args = build_parser().parse_args(argv)
+    args.run(args)

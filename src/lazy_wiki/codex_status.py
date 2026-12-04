@@ -67,7 +67,8 @@ def respond(method, params):
     raise KeyError(method)
 
 
-def main():
+def run():
+    """Handle `lwiki codex-status`: answer MCP requests on stdin until EOF."""
     for line in sys.stdin:
         request = None
         try:
@@ -85,7 +86,3 @@ def main():
             reply = {"error": {"code": -32602, "message": str(e)}}
         print(json.dumps({"jsonrpc": "2.0", "id": request.get("id") if isinstance(request, dict) else None,
                           **reply}), flush=True)
-
-
-if __name__ == "__main__":
-    main()

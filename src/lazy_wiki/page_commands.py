@@ -1,5 +1,9 @@
-"""Deterministic filesystem operations for chat-driven lazy-wiki sessions."""
+"""`lwiki` page subcommands: deterministic filesystem steps for chat-driven sessions.
 
+Each command prints one JSON object, or exits with a `lazy-wiki:` message.
+"""
+
+import functools
 import json
 import re
 import secrets
@@ -28,6 +32,19 @@ from .wiki_roots import (
     workspace_commit,
 )
 from .wiki_status import server_status, source_drift
+
+
+def json_command(handler):
+    """Run `handler(root, workspace, args)` from the current directory and print its result as JSON."""
+    @functools.wraps(handler)
+    def run(args):
+        workspace = Path.cwd().resolve()
+        try:
+            result = handler(storage_root(workspace, args.root), workspace, args)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+            sys.exit(f"lazy-wiki: {error}")
+        print(json.dumps(result, default=str))
+    return run
 
 
 def notes_path(path):
@@ -88,6 +105,39 @@ def resolve_request(root, workspace, request):
             "commit": workspace_commit(workspace), "draft": draft_path(path)}
 
 
+@json_command
+def list_topics(root, _workspace, _args):
+    return [{"topic": d.name, "title": topic_title(d)} for d in topic_dirs(root)]
+
+
+@json_command
+def prepare(root, workspace, args):
+    page = checked_page(root, args.topic, "index")
+    if page is None or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", args.topic):
+        raise ValueError("Expected a kebab-case topic slug.")
+    if not can_generate(prepare_store(root, workspace), workspace):
+        raise ValueError("The wiki has a different active context root.")
+    check_not_tracked(page)
+    notes = notes_path(page)
+    page.parent.mkdir(exist_ok=True)
+    return {"root": root, "page": page, "notes": notes, "commit": workspace_commit(workspace),
+            "draft": draft_path(page)}
+
+
+@json_command
+def resolve(root, workspace, args):
+    result = resolve_request(root, workspace, args.request)
+    if args.edit:
+        if result["action"] != "change":
+            raise ValueError("--edit applies only to change requests.")
+        original = result["path"].read_bytes()
+        result["draft"] = draft_path(result["path"])
+        with result["draft"].open("xb") as file:
+            file.write(original)
+    return result
+
+
+@json_command
 def publish_draft(root, workspace, args):
     path = resolve_path(root, workspace, args.path)
     if not path.parent.is_dir() or (args.revision is None and path.stem != "index" and not stub_source(path)):
@@ -102,65 +152,21 @@ def publish_draft(root, workspace, args):
     return {"path": path, "published": saved}
 
 
-def add_commands(commands):
-    commands.add_parser("list", help="list local topics and titles")
-    commands.add_parser("prepare", help="validate storage before the first write").add_argument("topic")
-    resolve = commands.add_parser("resolve", help="validate a browser or pasted request")
-    resolve.add_argument("request")
-    resolve.add_argument("--edit", action="store_true", help="create a temporary editable copy of an existing page")
-    write = commands.add_parser("publish", help="validate and publish a Markdown draft")
-    write.add_argument("path")
-    write.add_argument("draft")
-    write.add_argument("--revision", help="revision returned by resolve for an existing page")
-    write.add_argument("--commit", help="research commit returned by prepare or resolve")
-    status = commands.add_parser("status", help="check that the local server is ready")
-    status.add_argument("topic", nargs="?", default="")
-    status.add_argument("--pid", type=int, help="require the just-started PID")
-    status.add_argument("--wait", type=int, default=0, help="maximum seconds to wait")
-    commands.add_parser("resume", help="locate notes, live servers, and possibly stale pages").add_argument("topic")
+@json_command
+def status(root, _workspace, args):
+    result = server_status(root, args.topic, args.pid, args.wait)
+    if result is None:
+        raise ValueError("Server or topic is not ready; check the server startup output.")
+    return result
 
 
-def run(args):
-    workspace = Path.cwd().resolve()
-    try:
-        root = storage_root(workspace, args.root)
-        if args.command == "list":
-            result = [{"topic": d.name, "title": topic_title(d)} for d in topic_dirs(root)]
-        elif args.command == "prepare":
-            page = checked_page(root, args.topic, "index")
-            if page is None or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", args.topic):
-                raise ValueError("Expected a kebab-case topic slug.")
-            if not can_generate(prepare_store(root, workspace), workspace):
-                raise ValueError("The wiki has a different active context root.")
-            check_not_tracked(page)
-            notes = notes_path(page)
-            page.parent.mkdir(exist_ok=True)
-            result = {"root": root, "page": page, "notes": notes, "commit": workspace_commit(workspace),
-                      "draft": draft_path(page)}
-        elif args.command == "publish":
-            result = publish_draft(root, workspace, args)
-        elif args.command == "status":
-            result = server_status(root, args.topic, args.pid, args.wait)
-            if result is None:
-                raise ValueError("Server or topic is not ready; check the server startup output.")
-        elif args.command == "resume":
-            page = checked_page(root, args.topic, "index")
-            if page is None or not page.is_file():
-                raise ValueError("No saved index for that topic.")
-            notes = page.with_name("_notes.md")
-            if notes.is_symlink() or not notes.is_file():
-                notes = None
-            result = {"page": page, "notes": notes, "server": server_status(root),
-                      "possibly_stale": source_drift(page.parent, workspace, notes)}
-        else:
-            result = resolve_request(root, workspace, args.request)
-            if args.edit:
-                if result["action"] != "change":
-                    raise ValueError("--edit applies only to change requests.")
-                original = result["path"].read_bytes()
-                result["draft"] = draft_path(result["path"])
-                with result["draft"].open("xb") as file:
-                    file.write(original)
-    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
-        sys.exit(f"lazy-wiki: {error}")
-    print(json.dumps(result, default=str))
+@json_command
+def resume(root, workspace, args):
+    page = checked_page(root, args.topic, "index")
+    if page is None or not page.is_file():
+        raise ValueError("No saved index for that topic.")
+    notes = page.with_name("_notes.md")
+    if notes.is_symlink() or not notes.is_file():
+        notes = None
+    return {"page": page, "notes": notes, "server": server_status(root),
+            "possibly_stale": source_drift(page.parent, workspace, notes)}
