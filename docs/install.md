@@ -7,14 +7,18 @@ On macOS or Linux, sign in with `gh auth login` and make sure Git can access
 authentication because the repository is private.
 
 ```bash
-bash <(gh api -H 'Accept: application/vnd.github.raw' repos/kjocevicius/lazy-wiki/contents/install.sh)
+(
+  installer=$(mktemp) || exit
+  trap 'rm -f -- "$installer"' EXIT
+  gh api -H 'Accept: application/vnd.github.raw' repos/kjocevicius/lazy-wiki/contents/install.sh > "$installer" &&
+    bash "$installer"
+)
 ```
 
 The installer installs `lwiki` using uv (it installs uv if needed) and lets you
 choose which detected agents to set up. Press Enter to install only the CLI.
-In a checkout you can run `bash install.sh`; it still installs from GitHub.
-For automation, add flags at the end of the one-liner, or pass them directly to
-`install.sh`:
+In a checkout, run `bash install.sh` to install from GitHub.
+For automation, add flags after `bash "$installer"` or pass them to `install.sh`.
 
 ```bash
 bash install.sh --agent codex --agent opencode

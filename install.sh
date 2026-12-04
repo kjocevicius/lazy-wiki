@@ -72,20 +72,38 @@ if [[ $(PATH="$original_path" command -v lwiki || :) != "$tool_bin/lwiki" ]]; th
     "$tool_bin" "$(command -v uv)"
 fi
 
-install_opencode() {
+install_opencode() (
   local dest="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/lazy-wiki"
+  local staging="${dest%/*}/.lazy-wiki-install"
+  mkdir -p "${dest%/*}" || return
+  # Reserve a staging directory on the same filesystem for this update.
+  mkdir "$staging" || return
+  trap '
+    if [[ -d $staging/previous && ! -e $dest && ! -L $dest ]]; then
+      if ! mv "$staging/previous" "$dest"; then
+        printf "Could not restore the OpenCode skill. The previous copy is at %s.\n" "$staging/previous" >&2
+        exit 1
+      fi
+    fi
+    rm -rf -- "$staging"
+  ' EXIT
+  trap 'exit 1' HUP INT TERM
+
   if [[ -L $dest || ( -e $dest && ! -f $dest/.lwiki-installer ) ]]; then
     printf 'A skill already exists at %s. Update it with its original installer or move it aside.\n' "$dest" >&2
     return 1
   fi
-  # Replace the whole directory so files removed upstream don't linger.
+  # Stage the whole skill before moving the installed copy out of the way.
   git clone --quiet --depth 1 --branch main "$repo" "$scratch/checkout" &&
-    rm -rf "$dest" &&
-    mkdir -p "$dest" &&
-    cp -R "$scratch/checkout/skills/lazy-wiki/." "$dest/" &&
-    touch "$dest/.lwiki-installer" &&
-    printf 'OpenCode skill installed at %s (manual browser handoff).\n' "$dest"
-}
+    mkdir "$staging/new" &&
+    cp -R "$scratch/checkout/skills/lazy-wiki/." "$staging/new/" &&
+    touch "$staging/new/.lwiki-installer" || return
+  if [[ -d $dest ]]; then
+    mv "$dest" "$staging/previous" || return
+  fi
+  mv "$staging/new" "$dest" || return
+  printf 'OpenCode skill installed at %s (manual browser handoff).\n' "$dest"
+)
 
 install_agent() {
   local listing market
