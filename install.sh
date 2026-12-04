@@ -78,10 +78,12 @@ install_opencode() {
     printf 'A skill already exists at %s. Update it with its original installer or move it aside.\n' "$dest" >&2
     return 1
   fi
+  # Replace the whole directory so files removed upstream don't linger.
   git clone --quiet --depth 1 --branch main "$repo" "$scratch/checkout" &&
+    rm -rf "$dest" &&
     mkdir -p "$dest" &&
-    touch "$dest/.lwiki-installer" &&
     cp -R "$scratch/checkout/skills/lazy-wiki/." "$dest/" &&
+    touch "$dest/.lwiki-installer" &&
     printf 'OpenCode skill installed at %s (manual browser handoff).\n' "$dest"
 }
 

@@ -23,7 +23,7 @@ class Installer(unittest.TestCase):
 
     def install(self, *args):
         return subprocess.run(["bash", str(INSTALLER), *args], env=self.env, cwd=self.home, start_new_session=True,
-                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10, check=False)
 
     def test_noninteractive_default_installs_only_the_cli(self):
         result = self.install()
@@ -57,3 +57,17 @@ class Installer(unittest.TestCase):
         result = self.install("--agent", "codex")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("codex plugin add lazy-wiki@lazy-wiki", self.log.read_text())
+
+    def test_opencode_update_drops_files_removed_upstream(self):
+        for name, body in (("opencode", ""), ("git", ('for a; do d=$a; done\nmkdir -p "$d/skills/lazy-wiki"\n'
+                                                     'echo new > "$d/skills/lazy-wiki/SKILL.md"\n'))):
+            (self.home / name).write_text(f"#!/bin/sh\n{body}")
+            (self.home / name).chmod(0o755)
+        dest = self.home / ".config/opencode/skills/lazy-wiki"
+        dest.mkdir(parents=True)
+        (dest / ".lwiki-installer").touch()
+        (dest / "stale.py").touch()
+        self.env["XDG_CONFIG_HOME"] = str(self.home / ".config")
+        result = self.install("--agent", "opencode")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(p.name for p in dest.iterdir()), [".lwiki-installer", "SKILL.md"])
