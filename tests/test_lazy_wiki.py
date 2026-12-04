@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Runtime and host-session regression tests."""
 
 import importlib.util
@@ -17,7 +16,8 @@ import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
-from lazy_wiki import agent, codex_status, server as lazy_wiki
+from lazy_wiki import agent, codex_status
+from lazy_wiki import server as lazy_wiki
 from lazy_wiki.pages import link_selection, publish
 
 DEPTH = "\n## Details\n1. Evidence.\n\n## Dig deeper\n1. [Why?](stub)\n2. [How?](stub)\n"
@@ -60,7 +60,7 @@ class LazyWiki(unittest.TestCase):
             root = Path(folder) / "wiki"
             result = subprocess.run([*CLI,
                                      "--root", str(root), "prepare", "a-topic"],
-                                    cwd=folder, capture_output=True, text=True)
+                                    cwd=folder, capture_output=True, text=True, check=False)
             self.assertIn("not git-ignored", result.stderr)
             self.assertNotIn("Traceback", result.stderr)
             self.assertFalse(root.exists())
@@ -129,7 +129,7 @@ class LazyWiki(unittest.TestCase):
     def test_status_returns_the_ready_topic_url_and_wake_mode(self):
         p = self.start("--notify-stdout")
         result = subprocess.run([*CLI, "--root", str(self.root),
-                                 "status", "t", "--pid", str(p.pid)], capture_output=True, text=True)
+                                 "status", "t", "--pid", str(p.pid)], capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["url"], self.url + "t/")
         self.assertEqual(json.loads(result.stdout)["wake"], "stdout")
@@ -152,7 +152,7 @@ class LazyWiki(unittest.TestCase):
             topic.mkdir(parents=True)
             (topic / "index.md").write_text(f"# Topic\nSee `source.py:1`.\n\ncommit {before}\n")
             result = subprocess.run([*CLI, "--root", str(root),
-                                     "resume", "topic"], cwd=workspace, capture_output=True, text=True)
+                                     "resume", "topic"], cwd=workspace, capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout)["possibly_stale"], {"index.md": ["source.py"]})
 
@@ -162,7 +162,7 @@ class LazyWiki(unittest.TestCase):
                     "from lazy_wiki.cli import main; main()")
             result = subprocess.run([sys.executable, "-c", code, "serve", "--root", root, "--no-open",
                                      "--acp-command", shlex.quote(sys.executable)], cwd=root, env={**ENV, "PATH": root},
-                                    capture_output=True, text=True, timeout=10)
+                                    capture_output=True, text=True, timeout=10, check=False)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("install lazy-wiki[acp]", result.stderr)
 
@@ -234,8 +234,8 @@ for line in sys.stdin:
             (self.root / "metadata.json").write_text(json.dumps({"context-roots": [str(root) for root in context_roots]}))
         entry = [*CLI, "serve"]
         if immediate_rewake:
-            entry = [sys.executable, "-c", "from lazy_wiki import server; server.REWAKE_S = 0; "
-                     "from lazy_wiki.cli import main; main()", "serve"]
+            entry = [sys.executable, "-c", ("from lazy_wiki import server; server.REWAKE_S = 0; "
+                     "from lazy_wiki.cli import main; main()"), "serve"]
         p = subprocess.Popen([*entry, "--root", self.root, "--no-open", *args], env=env, text=True,
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(p.communicate)  # runs after kill: reaps and closes pipes
@@ -359,7 +359,7 @@ for line in sys.stdin:
         repo = Path(tempfile.mkdtemp())
         subprocess.run(["git", "init", "-q", repo], check=True)
         env = {**ENV, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "XDG_CONFIG_HOME": str(repo)}  # no user ignores
-        r = subprocess.run([*CLI, "serve", "--root", "local_docs/lazy-wiki", "--no-open"], cwd=repo, env=env, capture_output=True, text=True, timeout=10)
+        r = subprocess.run([*CLI, "serve", "--root", "local_docs/lazy-wiki", "--no-open"], cwd=repo, env=env, capture_output=True, text=True, timeout=10, check=False)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("not git-ignored", r.stderr)
         self.assertFalse((repo / "local_docs").exists())
@@ -421,7 +421,7 @@ for line in sys.stdin:
                     self.assertIn("# Worktree child", get(url + route + "child.md")[1])
                     self.assertEqual(get(url + route + "missing.md")[0], 404)
                     resolve = [*CLI, "resolve", f"generate {topic / 'missing.md'}"]
-                    blocked = subprocess.run(resolve, cwd=main, env=env, capture_output=True, text=True)
+                    blocked = subprocess.run(resolve, cwd=main, env=env, capture_output=True, text=True, check=False)
                     self.assertIn("Wiki is not writable", blocked.stderr)
                     self.assertEqual(json.loads(metadata.read_text()), {
                         "context-roots": [str(worktree), str(main)], "extra": True,

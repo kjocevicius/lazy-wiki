@@ -35,7 +35,7 @@ def notify(msg):
             result = subprocess.run(
                 ["codex", "queue", "--thread", os.environ["CODEX_THREAD_ID"],
                  "--message", f"[lazy-wiki] {msg}", "--resume"],
-                capture_output=True, text=True, timeout=10)
+                capture_output=True, text=True, timeout=10, check=False)
             if result.returncode:
                 raise RuntimeError(result.stderr.strip() or f"exit {result.returncode}")
             if result.stderr.strip():

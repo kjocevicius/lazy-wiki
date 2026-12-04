@@ -54,7 +54,12 @@ def page_prompt(request, original=None):
 class Writer:
     def __init__(self, command, completion_only=False):
         from acp import PROTOCOL_VERSION, Client, spawn_agent_process
-        from acp.schema import AllowedOutcome, DeniedOutcome, RequestPermissionResponse, TextContentBlock
+        from acp.schema import (
+            AllowedOutcome,
+            DeniedOutcome,
+            RequestPermissionResponse,
+            TextContentBlock,
+        )
 
         self.command = command
         self.completion_only = completion_only
@@ -115,7 +120,7 @@ class Writer:
                 result.result()
             except CancelledError:
                 done("Generation cancelled.")
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 -- any agent failure must reach the waiting page
                 done(str(error) or "The ACP agent stopped responding.")
             else:
                 done("")

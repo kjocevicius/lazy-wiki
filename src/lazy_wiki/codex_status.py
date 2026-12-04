@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Expose lazy-wiki server status to the Codex CLI footer over stdio MCP."""
 
 import json
@@ -74,7 +73,7 @@ def main():
         try:
             request = json.loads(line)
             if not isinstance(request, dict) or not isinstance(request.get("method"), str):
-                raise ValueError("Invalid request")
+                raise TypeError("Invalid request")
             if "id" not in request:
                 continue  # MCP notifications need no response
             reply = {"result": respond(request["method"], request.get("params", {}))}

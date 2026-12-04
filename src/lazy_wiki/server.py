@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """lazy-wiki: serve agent-written markdown pages; ask the agent to write linked pages that don't exist yet."""
 
 import argparse
@@ -10,8 +9,8 @@ import os
 import re
 import secrets
 import shlex
-import signal
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -25,9 +24,28 @@ from urllib.parse import parse_qs
 from . import agent
 from .acp_writer import COMMANDS, DRAFT_LIMIT, Writer
 from .agent import log, notify, open_viewer, wake_mode
-from .pages import NAME, add_dig_deeper, checked_page, is_stub, links, lint, link_selection, new_page_name, page_tree, topic_dirs, topic_title
+from .pages import (
+    NAME,
+    add_dig_deeper,
+    checked_page,
+    is_stub,
+    link_selection,
+    links,
+    lint,
+    new_page_name,
+    page_tree,
+    topic_dirs,
+    topic_title,
+)
 from .wiki_request import PageRequest
-from .wiki_roots import active_context, can_generate, default_root, prepare_store, related_stores, storage_root
+from .wiki_roots import (
+    active_context,
+    can_generate,
+    default_root,
+    prepare_store,
+    related_stores,
+    storage_root,
+)
 from .wiki_status import read_pidfile
 
 REWAKE_S = 300  # re-send a request if the page still doesn't exist after this long

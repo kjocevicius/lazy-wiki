@@ -29,7 +29,7 @@ class PageRequest:
     @classmethod
     def parse(cls, message):
         message = re.sub(r"^(?:\[lazy-wiki\]|LAZYWIKI)\s+", "", message.strip())
-        match = re.fullmatch(r"(generate|change) (.+?\.md)(?=$|:| \((?:question from |explain ))(.*)", message, re.S)
+        match = re.fullmatch(r"(generate|change) (.+?\.md)(?=$|:| \((?:question from |explain ))(.*)", message, re.DOTALL)
         if not match:
             raise ValueError("Expected 'generate <path>' or 'change <path>: <instruction>'.")
         action, target, suffix = match.groups()
@@ -40,8 +40,8 @@ class PageRequest:
             raise ValueError("Expected a change instruction.")
         if not suffix:
             return cls(path)
-        if ask := re.fullmatch(r" \(question from ([^/]+?\.md): (.+)\)", suffix, re.S):
+        if ask := re.fullmatch(r" \(question from ([^/]+?\.md): (.+)\)", suffix, re.DOTALL):
             return cls(path, "ask", ask[2], ask[1])
-        if explain := re.fullmatch(r' \(explain "(.+)" as used in ([^/]+?\.md)\)', suffix, re.S):
+        if explain := re.fullmatch(r' \(explain "(.+)" as used in ([^/]+?\.md)\)', suffix, re.DOTALL):
             return cls(path, "explain", explain[1], explain[2])
         raise ValueError("Invalid generate request suffix.")

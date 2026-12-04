@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Deterministic filesystem operations for chat-driven lazy-wiki sessions."""
 
 import json
@@ -8,9 +7,26 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .pages import FOOTER, checked_page, page_revision, publish, stub_source, topic_dirs, topic_title
+from .pages import (
+    FOOTER,
+    checked_page,
+    page_revision,
+    publish,
+    stub_source,
+    topic_dirs,
+    topic_title,
+)
 from .wiki_request import PageRequest
-from .wiki_roots import can_generate, check_not_tracked, default_root, migrate, prepare_store, related_stores, storage_root, workspace_commit
+from .wiki_roots import (
+    can_generate,
+    check_not_tracked,
+    default_root,
+    migrate,
+    prepare_store,
+    related_stores,
+    storage_root,
+    workspace_commit,
+)
 from .wiki_status import server_status, source_drift
 
 
