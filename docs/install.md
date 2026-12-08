@@ -2,20 +2,20 @@
 
 ## Quick install
 
-On macOS or Linux, install [uv](https://docs.astral.sh/uv/getting-started/installation/),
-sign in with `gh auth login`, and make sure Git can access
-`git@github.com:kjocevicius/lazy-wiki` over SSH. The script download needs
-authentication because the repository is private.
+On macOS or Linux, install [uv](https://docs.astral.sh/uv/getting-started/installation/)
+and sign in with `gh auth login`: the script download needs authentication
+because the repository is private. Agent plugins install from GitHub, so they
+also need Git access to `git@github.com:kjocevicius/lazy-wiki` over SSH.
 
 ```bash
 script=$(gh api -H 'Accept: application/vnd.github.raw' repos/kjocevicius/lazy-wiki/contents/install.sh) &&
   bash -c "$script" install.sh
 ```
 
-The installer installs `lwiki` using uv and lets you choose which detected
-agents to set up. Press Enter to install only the CLI. In a checkout, run
-`bash install.sh` to install from GitHub. For automation, add flags after
-`install.sh` in the command above or pass them to a checkout's `install.sh`.
+The installer installs `lwiki` from PyPI using uv and lets you choose which
+detected agents to set up. Press Enter to install only the CLI. In a checkout,
+run `bash install.sh`. For automation, add flags after `install.sh` in the
+command above or pass them to a checkout's `install.sh`.
 
 ```bash
 bash install.sh --agent codex --agent opencode
@@ -30,12 +30,11 @@ update the CLI and selected integrations; pass `--acp` again if you use it.
 ## Install the CLI manually
 
 ```bash
-uv tool install 'lazy-wiki @ git+ssh://git@github.com/kjocevicius/lazy-wiki.git@main'
+uv tool install lazy-wiki
 ```
 
-Use `lazy-wiki[acp]` in the requirement to include ACP. The package requires
-Python 3.12 or later. You can also install it with `pipx install` using the same
-quoted requirement and a compatible Python interpreter.
+Use `lazy-wiki[acp]` to include ACP. The package requires Python 3.12 or later.
+`pipx install lazy-wiki` also works with a compatible Python interpreter.
 
 ## Agent setup
 

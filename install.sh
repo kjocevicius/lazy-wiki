@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# Install or update lwiki and selected agent integrations from GitHub.
+# Install or update lwiki from PyPI and selected agent integrations from GitHub.
 set -eo pipefail
 
 repo=git@github.com:kjocevicius/lazy-wiki
-source_url=git+ssh://git@github.com/kjocevicius/lazy-wiki.git@main
 package=lazy-wiki
 agents=(pi omp claude codex cursor opencode)
 selected=()
@@ -50,10 +49,9 @@ for name in "${selected[@]}"; do
   executable=$(agent_command "$name") || die "Unknown agent: $name"
   command -v "$executable" >/dev/null || die "Install $executable before selecting $name"
 done
-command -v git >/dev/null || die 'Install Git first'
 command -v uv >/dev/null || die 'Install uv first: https://docs.astral.sh/uv/getting-started/installation/'
 
-uv tool install --upgrade "$package @ $source_url"
+uv tool install --upgrade "$package"
 
 install_opencode() {
   local dest="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/lazy-wiki"

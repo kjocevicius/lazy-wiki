@@ -28,14 +28,14 @@ class Installer(unittest.TestCase):
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.log.read_text().splitlines()
-        self.assertTrue(any(line.startswith("uv tool install --upgrade lazy-wiki @ git+") for line in calls))
+        self.assertIn("uv tool install --upgrade lazy-wiki", calls)
         self.assertTrue(all(line.startswith("uv ") for line in calls), calls)
 
     def test_explicit_agent_and_acp_install_only_selected_components(self):
         result = self.install("--agent", "omp", "--acp")
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.log.read_text().splitlines()
-        self.assertTrue(any(line.startswith("uv tool install --upgrade lazy-wiki[acp] @ git+") for line in calls))
+        self.assertIn("uv tool install --upgrade lazy-wiki[acp]", calls)
         self.assertTrue(any(line.startswith("omp plugin install ") for line in calls))
         self.assertFalse(any(line.startswith("pi ") for line in calls))
 
