@@ -24,17 +24,16 @@ pinned tools.
 Run `mise run fix` to apply safe Ruff and Oxlint fixes, then rerun lint to check
 for findings that need manual changes.
 
-The server uses only the Python standard library when ACP is unavailable or
-disabled. The ACP runtime ships with its own uv script lock and can run without `.venv`. When
-updating ACP dependencies, refresh both [`uv.lock`](../uv.lock) and
-[`acp_server.py.lock`](../skills/lazy-wiki/scripts/acp_server.py.lock).
-
-If you launch an agent from outside this checkout, this repo's mise config may
-not be active. Make sure the agent still has Python 3.12 or later on its `PATH`.
+`uv run lwiki --help` exercises the editable CLI. `uv build` builds a source
+distribution and wheel. The base CLI has no third-party runtime dependencies;
+install the `acp` extra for standalone generation. Update `uv.lock` when Python
+dependencies change.
 
 ## Install from a local checkout
 
-Replace `~/code/lazy-wiki` with your checkout path.
+Replace `~/code/lazy-wiki` with your checkout path. Put the editable CLI on your
+agent's `PATH` with `uv tool install --editable ~/code/lazy-wiki`, or launch
+the agent with the checkout's `.venv/bin` on `PATH`.
 
 | Agent | Local setup |
 | --- | --- |
@@ -47,8 +46,12 @@ Replace `~/code/lazy-wiki` with your checkout path.
 
 ## Repository layout
 
-- [`skills/lazy-wiki/`](../skills/lazy-wiki/) — skill instructions, agent
-  references, server and CLI scripts, and browser assets.
+- [`src/lazy_wiki/`](../src/lazy_wiki/) — installable CLI, server, browser assets,
+  the page-format rules, and the skill instructions and host notes in `skill/`
+  (printed by `lwiki skill`).
+- [`skills/lazy-wiki/`](../skills/lazy-wiki/) — the skill stub that agents load;
+  `src/lazy_wiki/skill/SKILL.md` symlinks to it for `lwiki skill --stub`.
+- [`tests/`](../tests/) — CLI, installer, server, and host regression tests.
 - [`extensions/`](../extensions/) — pi/omp extension (`lazy_wiki_start`,
   `/lazy-wiki`) and OpenCode plugin.
 - [`.claude-plugin/`](../.claude-plugin/) and [`monitors/`](../monitors/) —
@@ -63,3 +66,16 @@ Replace `~/code/lazy-wiki` with your checkout path.
 - Keep `"hooks": {}` in [Cursor's plugin manifest](../.cursor-plugin/plugin.json)
   so Cursor doesn't load Claude's hooks. A root `plugin.json` would take precedence
   over `.codex-plugin/` in Codex.
+
+## PyPI releases
+
+The [release workflow](../.github/workflows/release.yml) publishes `lazy-wiki`
+to PyPI with trusted publishing when a `v*` tag is pushed. The tag must match
+the `pyproject.toml` version, for example `v0.9.0`.
+
+One-time setup: on PyPI, add a trusted publisher for repository
+`kjocevicius/lazy-wiki`, workflow `release.yml`, environment `pypi`. In GitHub,
+create the `pypi` environment.
+
+Bump the version in `pyproject.toml`, `package.json`, and the three plugin
+manifests together, run `uv lock`, then tag and push.

@@ -1,12 +1,11 @@
-#!/usr/bin/env python3
 """Expose lazy-wiki server status to the Codex CLI footer over stdio MCP."""
 
 import json
 import sys
 from pathlib import Path
 
-from wiki_roots import storage_root
-from wiki_status import read_pidfile
+from .wiki_roots import storage_root
+from .wiki_status import read_pidfile
 
 URI = "ui://lazy-wiki/status"
 TOOL = {
@@ -68,13 +67,14 @@ def respond(method, params):
     raise KeyError(method)
 
 
-def main():
+def run():
+    """Handle `lwiki codex-status`: answer MCP requests on stdin until EOF."""
     for line in sys.stdin:
         request = None
         try:
             request = json.loads(line)
             if not isinstance(request, dict) or not isinstance(request.get("method"), str):
-                raise ValueError("Invalid request")
+                raise TypeError("Invalid request")
             if "id" not in request:
                 continue  # MCP notifications need no response
             reply = {"result": respond(request["method"], request.get("params", {}))}
@@ -86,7 +86,3 @@ def main():
             reply = {"error": {"code": -32602, "message": str(e)}}
         print(json.dumps({"jsonrpc": "2.0", "id": request.get("id") if isinstance(request, dict) else None,
                           **reply}), flush=True)
-
-
-if __name__ == "__main__":
-    main()

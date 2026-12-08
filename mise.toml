@@ -2,7 +2,7 @@
 node = "24.12.0"
 python = "3.13.5"
 uv = "0.13.1"
-ruff = "0.15.7"
+ruff = "0.17.6"
 oxlint = "1.96.0"
 shellcheck = "0.11.0"
 
@@ -24,8 +24,8 @@ run = ["ruff check --fix-only .", "oxlint --fix ."]
 [tasks.test]
 description = "Run Python and JavaScript tests"
 run = [
-  "uv run --locked --extra acp python skills/lazy-wiki/scripts/test_lazy_wiki.py",
-  "node skills/lazy-wiki/scripts/test_actions.js",
-  "node skills/lazy-wiki/scripts/test_search.js",
-  "node --test skills/lazy-wiki/scripts/test_opencode.mjs",
+  "uv run --locked --extra acp python -m unittest discover -s tests",
+  "node tests/test_actions.js",
+  "node tests/test_search.js",
+  "uv run --locked --extra acp node --test tests/test_opencode.mjs",
 ]

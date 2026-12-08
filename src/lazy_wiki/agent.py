@@ -7,7 +7,7 @@ import subprocess
 import sys
 import webbrowser
 
-MODE = "none"  # set by main(); notify() downgrades it to "none" when codex queue fails
+MODE = "none"  # set by server.serve(); notify() downgrades it to "none" when codex queue fails
 
 
 def log(msg):
@@ -35,7 +35,7 @@ def notify(msg):
             result = subprocess.run(
                 ["codex", "queue", "--thread", os.environ["CODEX_THREAD_ID"],
                  "--message", f"[lazy-wiki] {msg}", "--resume"],
-                capture_output=True, text=True, timeout=10)
+                capture_output=True, text=True, timeout=10, check=False)
             if result.returncode:
                 raise RuntimeError(result.stderr.strip() or f"exit {result.returncode}")
             if result.stderr.strip():

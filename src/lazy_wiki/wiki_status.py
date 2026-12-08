@@ -9,7 +9,7 @@ import time
 from dataclasses import dataclass
 from urllib.parse import urlencode
 
-from pages import FOOTER, NAME, checked_page
+from .pages import FOOTER, NAME, checked_page
 
 
 @dataclass(frozen=True)
@@ -84,7 +84,7 @@ def source_drift(topic, workspace, notes):
     notes_commit = None
     if notes and notes.is_file():
         for line in notes.read_text(errors="replace").splitlines():
-            if baseline := re.fullmatch(r"commit:? ([a-f0-9]{4,64})", line.strip(), re.I):
+            if baseline := re.fullmatch(r"commit:? ([a-f0-9]{4,64})", line.strip(), re.IGNORECASE):
                 notes_commit = baseline[1]
                 break
     changed = {}

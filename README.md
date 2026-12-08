@@ -5,8 +5,8 @@ Turn a question about a repository into a short answer in your browser. Open a
 
 ## First wiki
 
-1. Install lazy-wiki using the [guide for your agent](docs/install.md). The page
-   server needs Python 3.12 or later.
+1. Use the [quick installer](https://github.com/kjocevicius/lazy-wiki/blob/main/docs/install.md#quick-install) to install `lwiki`
+   and select your agent integration.
 2. Start a new agent session in the repository you want to explore and ask:
 
    > Use lazy-wiki to explain how this repository is organized.
@@ -17,8 +17,8 @@ Turn a question about a repository into a short answer in your browser. Open a
 
 ## Docs
 
-- [Installation](docs/install.md) — Skillshare and plugins for pi, omp, Claude
-  Code, Codex, Cursor, and OpenCode.
-- [Using a wiki](docs/usage.md) — reopen a wiki without the original chat, set the
+- [Installation](https://github.com/kjocevicius/lazy-wiki/blob/main/docs/install.md) — standalone CLI and agent setup for pi, omp,
+  Claude Code, Codex, Cursor, and OpenCode.
+- [Using a wiki](https://github.com/kjocevicius/lazy-wiki/blob/main/docs/usage.md) — reopen a wiki without the original chat, set the
   storage location, and browse worktree wikis.
-- [Development](docs/development.md) — local installs, tests, and plugin releases.
+- [Development](https://github.com/kjocevicius/lazy-wiki/blob/main/docs/development.md) — local installs, tests, and plugin releases.

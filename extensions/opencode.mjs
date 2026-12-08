@@ -1,11 +1,8 @@
 // OpenCode plugin: one wiki server per session, with browser requests queued to that session.
 import {spawn} from "node:child_process";
 import {createInterface} from "node:readline";
-import {fileURLToPath} from "node:url";
 import {z} from "zod";
 import {createQueue} from "./opencode-core.mjs";
-
-const script = fileURLToPath(new URL("../skills/lazy-wiki/scripts/lazy_wiki.py", import.meta.url));
 
 export default async function lazyWiki({client, directory}) {
   const servers = new Map();
@@ -20,7 +17,7 @@ export default async function lazyWiki({client, directory}) {
   }
   function dispose() { for (const id of servers.keys()) stop(id); queue.close(); }
   function start(id, cwd, topic, turn) {
-    const child = spawn("python3", [script, "--notify-stdout", "--agent", "opencode", ...(topic ? ["--topic", topic] : [])], {cwd, stdio: ["ignore", "pipe", "pipe"]});
+    const child = spawn("lwiki", ["serve", "--notify-stdout", "--host", "opencode", ...(topic ? ["--topic", topic] : [])], {cwd, stdio: ["ignore", "pipe", "pipe"]});
     let lastError = "";
     const cleanup = () => {
       if (servers.get(id)?.child === child) { servers.delete(id); queue.remove(id); }
@@ -32,7 +29,13 @@ export default async function lazyWiki({client, directory}) {
         if (match) { clearTimeout(timer); resolve(match[1]); }
         else lastError = line;
       });
-      child.once("error", error => { clearTimeout(timer); cleanup(); reject(error); });
+      child.once("error", error => {
+        clearTimeout(timer);
+        cleanup();
+        reject(error.code === "ENOENT"
+          ? new Error("Could not start lwiki. Install the CLI and put it on the agent's PATH (see docs/install.md).")
+          : error);
+      });
       child.once("exit", code => {
         clearTimeout(timer);
         cleanup();

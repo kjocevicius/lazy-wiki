@@ -1,7 +1,5 @@
-#!/usr/bin/env python3
 """lazy-wiki: serve agent-written markdown pages; ask the agent to write linked pages that don't exist yet."""
 
-import argparse
 import asyncio
 import hashlib
 import html
@@ -10,8 +8,8 @@ import os
 import re
 import secrets
 import shlex
-import signal
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -22,13 +20,32 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs
 
-import agent
-from acp_writer import COMMANDS, DRAFT_LIMIT, Writer
-from agent import log, notify, open_viewer, wake_mode
-from pages import NAME, add_dig_deeper, checked_page, is_stub, links, lint, link_selection, new_page_name, page_tree, topic_dirs, topic_title
-from wiki_request import PageRequest
-from wiki_roots import active_context, can_generate, default_root, prepare_store, related_stores, storage_root
-from wiki_status import read_pidfile
+from . import agent
+from .acp_writer import COMMANDS, DRAFT_LIMIT, Writer
+from .agent import log, notify, open_viewer, wake_mode
+from .pages import (
+    NAME,
+    add_dig_deeper,
+    checked_page,
+    is_stub,
+    link_selection,
+    links,
+    lint,
+    new_page_name,
+    page_tree,
+    topic_dirs,
+    topic_title,
+)
+from .wiki_request import PageRequest
+from .wiki_roots import (
+    active_context,
+    can_generate,
+    default_root,
+    prepare_store,
+    related_stores,
+    storage_root,
+)
+from .wiki_status import read_pidfile
 
 REWAKE_S = 300  # re-send a request if the page still doesn't exist after this long
 
@@ -554,43 +571,22 @@ def write_pidfile(pidfile):
     pidfile.write_text(f"{os.getpid()}\n{URL}\n{previous}")
 
 
-def parse_args():
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--root",
-                    help="default: env LAZY_WIKI_ROOT, else ~/.lazy-wiki/<cwd-with-dashes>; relative to cwd (the repo root)")
-    ap.add_argument("--port", type=int, default=0, help="0 picks a free port")
-    ap.add_argument("--topic", help="topic to open in the browser on startup (default: the topic list)")
-    ap.add_argument("--no-open", action="store_true", default=bool(os.environ.get("LAZY_WIKI_NO_OPEN")),
-                    help="don't open a browser (also set by env LAZY_WIKI_NO_OPEN)")
-    ap.add_argument("--notify-stdout", action="store_true",
-                    help="print requests to stdout; only when the harness watches it (omp service notify)")
-    ap.add_argument("--stream-stdin", action="store_true", help=argparse.SUPPRESS)
-    ap.add_argument("--agent", choices=AGENT_NAMES, help="identify the host or adapter in the toolbar")
-    acp = ap.add_mutually_exclusive_group()
-    acp.add_argument("--acp", choices=COMMANDS, help="start an ACP agent for missing wiki pages")
-    acp.add_argument("--acp-command", help="override the ACP launch command, with arguments")
-    ap.add_argument("--acp-completion-only", action="store_true",
-                    help="wait for the agent to write a staged page instead of streaming its reply")
-    return ap.parse_args()
-
-
 def open_writer(args):
     command = shlex.split(args.acp_command) if args.acp_command is not None else COMMANDS[args.acp]
     if not command or not shutil.which(command[0]):
         raise ValueError(f"ACP command not found: {command[0] if command else '(empty)'}")
     try:
-        return Writer(command, args.acp_completion_only), args.acp or args.agent or Path(command[0]).name
+        return Writer(command, args.acp_completion_only), args.acp or args.host or Path(command[0]).name
     except ImportError as error:
-        entry = shlex.quote(str(Path(__file__).with_name("acp_server.py")))
-        raise ValueError(f"ACP SDK unavailable; use uv run --locked --script {entry} with the same options") from error
+        raise ValueError("ACP SDK unavailable; rerun the lazy-wiki installer with --acp or install lazy-wiki[acp]") from error
 
 
-def main():
+def serve(args):
+    """Handle `lwiki serve` (options in cli.py); blocks until the server stops."""
     global ROOT, RELATED, CONTEXT_ROOTS, LAUNCH_WORKSPACE, URL, writer, stream_stdin, agent_name, adapter_name
-    args = parse_args()
     workspace = Path.cwd().resolve()
     LAUNCH_WORKSPACE = workspace
-    host = args.agent or next((host for env, host in (
+    host = args.host or next((host for env, host in (
         ("CODEX_THREAD_ID", "codex"), ("CURSOR_AGENT", "cursor"), ("OMPCODE", "omp"),
         ("CLAUDECODE", "claude"), ("OPENCODE", "opencode"),
     ) if os.environ.get(env)), "")
@@ -635,7 +631,3 @@ def main():
             current, _ = read_pidfile(pidfile)
             if current and current.pid == os.getpid():  # another server may own it now
                 pidfile.unlink(missing_ok=True)
-
-
-if __name__ == "__main__":
-    main()

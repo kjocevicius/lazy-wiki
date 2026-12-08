@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from agent import log
+from .agent import log
 
 
 def default_root(workspace):
@@ -23,11 +23,11 @@ def check_not_tracked(path, *, directory=False):
     near = next((d for d in path.parents if d.is_dir()), path)
     try:
         inside = subprocess.run(["git", "-C", near, "rev-parse", "--is-inside-work-tree"],
-                                capture_output=True, text=True, timeout=5)
+                                capture_output=True, text=True, timeout=5, check=False)
         if inside.stdout.strip() != "true":
             return
         ignored = subprocess.run(["git", "-C", near, "check-ignore", "-q", "--", str(path) + ("/" if directory else "")],
-                                 capture_output=True, timeout=5)
+                                 capture_output=True, timeout=5, check=False)
     except FileNotFoundError:
         return
     if ignored.returncode != 0:
@@ -71,7 +71,7 @@ def migrate(store, origin=None, *, write=True):
         raise ValueError(f"{meta} is a symbolic link")
     before = json.loads(meta.read_text()) if meta.exists() else {}
     if not isinstance(before, dict):
-        raise ValueError(f"{meta} must contain a JSON object")
+        raise ValueError(f"{meta} must contain a JSON object")  # noqa: TRY004 -- callers report ValueError as bad config
     entries = before.get("context-roots", [])
     if not isinstance(entries, list) or not all(isinstance(value, str) and value for value in entries):
         raise ValueError(f"{meta} has an invalid context-roots list")

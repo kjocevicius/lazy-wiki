@@ -8,7 +8,7 @@ The plugin bundles the skill. It does not start a monitor.
 Run the server as a foreground command through Codex's execution tool:
 
 ```bash
-python3 <this-skill>/scripts/lazy_wiki.py --topic <topic>
+lwiki serve --topic <topic>
 ```
 
 Use `exec_command` with a short `yield_time_ms` (for example, `1000`) to obtain a persistent `session_id`.
@@ -16,7 +16,7 @@ Keep that execution session running after the initial reply. Retain its ID for d
 Do not use `nohup`, `&`, or a detached shell: the execution environment can clean up those child processes.
 If the command exits instead of returning a session ID, inspect its output before sharing a URL.
 
-In a separate execution call, run `python3 <this-skill>/scripts/wiki_cli.py status <topic> --wait 10` (omit the topic for browsing).
+In a separate execution call, run `lwiki status <topic> --wait 10` (omit the topic for browsing).
 Share the returned URL only after the readiness check succeeds. A startup log or pidfile alone does not prove availability.
 If localhost access is blocked, request the required execution permission and retry the check.
 If the server stops, restart it in a persistent session and check the URL again.
@@ -29,7 +29,7 @@ The server inherits `CODEX_THREAD_ID` and sends browser requests to that session
 codex queue --thread "$CODEX_THREAD_ID" --message "[lazy-wiki] <request>" --resume
 ```
 
-Treat these follow-ups as browser requests under SKILL.md §4.
+Treat these follow-ups as browser requests under `lwiki skill` §4.
 Keep the inherited thread ID when starting the server.
 Do not use `--notify-stdout`: Codex does not read that stream as follow-ups.
 
