@@ -6,8 +6,29 @@ build-backend = "hatchling.build"
 name = "lazy-wiki"
 version = "0.9.0"
 description = "On-demand wiki pages for exploring an existing system"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Karolis Jocevičius" }]
 requires-python = ">=3.12"
+keywords = ["wiki", "documentation", "coding-agent", "llm", "acp"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Documentation",
+]
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/kjocevicius/lazy-wiki"
+Documentation = "https://github.com/kjocevicius/lazy-wiki/blob/main/docs/install.md"
+Issues = "https://github.com/kjocevicius/lazy-wiki/issues"
 
 [project.scripts]
 lwiki = "lazy_wiki.cli:main"
@@ -17,3 +38,7 @@ acp = ["agent-client-protocol>=1,<2"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/lazy_wiki"]
+
+[tool.hatch.build.targets.sdist]
+# The skill stub is a symlink target of src/lazy_wiki/skill/SKILL.md.
+include = ["src/lazy_wiki", "skills/lazy-wiki/SKILL.md", "README.md", "LICENSE"]

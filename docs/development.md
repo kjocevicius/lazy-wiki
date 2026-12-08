@@ -66,3 +66,16 @@ the agent with the checkout's `.venv/bin` on `PATH`.
 - Keep `"hooks": {}` in [Cursor's plugin manifest](../.cursor-plugin/plugin.json)
   so Cursor doesn't load Claude's hooks. A root `plugin.json` would take precedence
   over `.codex-plugin/` in Codex.
+
+## PyPI releases
+
+The [release workflow](../.github/workflows/release.yml) publishes `lazy-wiki`
+to PyPI with trusted publishing when a `v*` tag is pushed. The tag must match
+the `pyproject.toml` version, for example `v0.9.0`.
+
+One-time setup: on PyPI, add a trusted publisher for repository
+`kjocevicius/lazy-wiki`, workflow `release.yml`, environment `pypi`. In GitHub,
+create the `pypi` environment.
+
+Bump the version in `pyproject.toml`, `package.json`, and the three plugin
+manifests together, run `uv lock`, then tag and push.
