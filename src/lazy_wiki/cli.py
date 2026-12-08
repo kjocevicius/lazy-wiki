@@ -17,6 +17,11 @@ def print_page_format(_args):
     print(Path(__file__).with_name("page-format.md").read_text(encoding="utf-8"), end="")
 
 
+def print_skill(args):
+    name = "SKILL.md" if args.stub else f"{args.host or 'body'}.md"
+    print((Path(__file__).parent / "skill" / name).read_text(encoding="utf-8"), end="")
+
+
 def run_codex_status(args):
     if args.root is not None:
         raise SystemExit("lwiki: set LAZY_WIKI_ROOT to override storage for codex-status")
@@ -71,6 +76,9 @@ def build_parser():
                        help="wait for the agent to write a staged page instead of streaming its reply")
 
     command("page-format", print_page_format, "print the Markdown authoring rules")
+    skill = command("skill", print_skill, "print the agent skill instructions")
+    skill.add_argument("host", nargs="?", choices=("claude", "codex", "cursor", "omp"), help="print host-specific notes")
+    skill.add_argument("--stub", action="store_true", help="print the SKILL.md stub to install in an agent's skills dir")
     command("codex-status", run_codex_status, "run the Codex status-line MCP provider")
     return parser
 

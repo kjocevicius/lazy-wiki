@@ -8,7 +8,6 @@ package=lazy-wiki
 agents=(pi omp claude codex cursor opencode)
 selected=()
 cli_only=false
-original_path=$PATH
 
 die() { printf 'lazy-wiki: %s\n' "$*" >&2; exit 1; }
 usage() {
@@ -52,58 +51,17 @@ for name in "${selected[@]}"; do
   command -v "$executable" >/dev/null || die "Install $executable before selecting $name"
 done
 command -v git >/dev/null || die 'Install Git first'
-
-scratch=$(mktemp -d)
-trap 'rm -rf -- "$scratch"' EXIT
-if ! command -v uv >/dev/null; then
-  uv_bin="$HOME/.local/bin"
-  export PATH="$uv_bin:$PATH"
-  if ! command -v uv >/dev/null; then
-    printf '%s\n' 'Installing uv to manage the lwiki environment...'
-    curl -fsSL https://astral.sh/uv/install.sh -o "$scratch/uv-install.sh"
-    UV_NO_MODIFY_PATH=1 UV_INSTALL_DIR="$uv_bin" sh "$scratch/uv-install.sh"
-  fi
-fi
+command -v uv >/dev/null || die 'Install uv first: https://docs.astral.sh/uv/getting-started/installation/'
 
 uv tool install --upgrade "$package @ $source_url"
-tool_bin=$(uv tool dir --bin)
-if [[ $(PATH="$original_path" command -v lwiki || :) != "$tool_bin/lwiki" ]]; then
-  printf 'Add %s to PATH before starting your agent. To update your shell profile, run:\n  %q tool update-shell\n' \
-    "$tool_bin" "$(command -v uv)"
-fi
 
-install_opencode() (
+install_opencode() {
   local dest="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/lazy-wiki"
-  local staging="${dest%/*}/.lazy-wiki-install"
-  mkdir -p "${dest%/*}" || return
-  # Reserve a staging directory on the same filesystem for this update.
-  mkdir "$staging" || return
-  trap '
-    if [[ -d $staging/previous && ! -e $dest && ! -L $dest ]]; then
-      if ! mv "$staging/previous" "$dest"; then
-        printf "Could not restore the OpenCode skill. The previous copy is at %s.\n" "$staging/previous" >&2
-        exit 1
-      fi
-    fi
-    rm -rf -- "$staging"
-  ' EXIT
-  trap 'exit 1' HUP INT TERM
-
-  if [[ -L $dest || ( -e $dest && ! -f $dest/.lwiki-installer ) ]]; then
-    printf 'A skill already exists at %s. Update it with its original installer or move it aside.\n' "$dest" >&2
-    return 1
-  fi
-  # Stage the whole skill before moving the installed copy out of the way.
-  git clone --quiet --depth 1 --branch main "$repo" "$scratch/checkout" &&
-    mkdir "$staging/new" &&
-    cp -R "$scratch/checkout/skills/lazy-wiki/." "$staging/new/" &&
-    touch "$staging/new/.lwiki-installer" || return
-  if [[ -d $dest ]]; then
-    mv "$dest" "$staging/previous" || return
-  fi
-  mv "$staging/new" "$dest" || return
+  # A symlinked skill belongs to a skill manager; writing through it would change that manager's copy.
+  [[ ! -L $dest ]] || { printf 'Skill at %s is a symlink; update it with its skill manager.\n' "$dest" >&2; return 1; }
+  mkdir -p "$dest" && "$(uv tool dir --bin)/lwiki" skill --stub > "$dest/SKILL.md" || return
   printf 'OpenCode skill installed at %s (manual browser handoff).\n' "$dest"
-)
+}
 
 install_agent() {
   local listing market

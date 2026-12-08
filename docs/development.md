@@ -47,8 +47,10 @@ the agent with the checkout's `.venv/bin` on `PATH`.
 ## Repository layout
 
 - [`src/lazy_wiki/`](../src/lazy_wiki/) — installable CLI, server, browser assets,
-  and the shared page-format rules.
-- [`skills/lazy-wiki/`](../skills/lazy-wiki/) — skill instructions and host references.
+  the page-format rules, and the skill instructions and host notes in `skill/`
+  (printed by `lwiki skill`).
+- [`skills/lazy-wiki/`](../skills/lazy-wiki/) — the skill stub that agents load;
+  `src/lazy_wiki/skill/SKILL.md` symlinks to it for `lwiki skill --stub`.
 - [`tests/`](../tests/) — CLI, installer, server, and host regression tests.
 - [`extensions/`](../extensions/) — pi/omp extension (`lazy_wiki_start`,
   `/lazy-wiki`) and OpenCode plugin.

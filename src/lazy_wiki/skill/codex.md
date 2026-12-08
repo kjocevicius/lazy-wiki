@@ -29,7 +29,7 @@ The server inherits `CODEX_THREAD_ID` and sends browser requests to that session
 codex queue --thread "$CODEX_THREAD_ID" --message "[lazy-wiki] <request>" --resume
 ```
 
-Treat these follow-ups as browser requests under SKILL.md §4.
+Treat these follow-ups as browser requests under `lwiki skill` §4.
 Keep the inherited thread ID when starting the server.
 Do not use `--notify-stdout`: Codex does not read that stream as follow-ups.
 
