@@ -40,5 +40,4 @@ acp = ["agent-client-protocol>=1,<2"]
 packages = ["src/lazy_wiki"]
 
 [tool.hatch.build.targets.sdist]
-# The skill stub is a symlink target of src/lazy_wiki/skill/SKILL.md.
-include = ["src/lazy_wiki", "skills/lazy-wiki/SKILL.md", "README.md", "LICENSE"]
+include = ["src/lazy_wiki", "README.md", "LICENSE"]

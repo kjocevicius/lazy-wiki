@@ -1,1 +1,0 @@
-../../../skills/lazy-wiki/SKILL.md
