@@ -7,6 +7,6 @@ Get the URL and PID with `lwiki status [topic]` (see `lwiki skill`).
 Install:
 
 ```bash
-claude plugin marketplace add git@github.com:kjocevicius/lazy-wiki
+claude plugin marketplace add https://github.com/kjocevicius/lazy-wiki
 claude plugin install lazy-wiki@lazy-wiki
 ```

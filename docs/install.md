@@ -2,64 +2,55 @@
 
 ## Quick install
 
-On macOS or Linux, install [uv](https://docs.astral.sh/uv/getting-started/installation/),
-sign in with `gh auth login`, and make sure Git can access
-`git@github.com:kjocevicius/lazy-wiki` over SSH. The script download needs
-authentication because the repository is private.
+On macOS or Linux, with [uv](https://docs.astral.sh/uv/getting-started/installation/) installed:
 
 ```bash
-script=$(gh api -H 'Accept: application/vnd.github.raw' repos/kjocevicius/lazy-wiki/contents/install.sh) &&
-  bash -c "$script" install.sh
+curl -fsSL https://raw.githubusercontent.com/kjocevicius/lazy-wiki/main/install.sh | bash
 ```
 
-The installer installs `lwiki` using uv and lets you choose which detected
-agents to set up. Press Enter to install only the CLI. In a checkout, run
-`bash install.sh` to install from GitHub. For automation, add flags after
-`install.sh` in the command above or pass them to a checkout's `install.sh`.
+The installer installs the `lwiki` CLI from PyPI and asks which detected agents
+to set up; press Enter for the CLI only. Rerun it to update. To skip the prompt,
+pass flags after `bash -s --`:
 
 ```bash
-bash install.sh --agent codex --agent opencode
-bash install.sh --cli-only --acp
+curl -fsSL https://raw.githubusercontent.com/kjocevicius/lazy-wiki/main/install.sh | bash -s -- --agent codex --agent opencode
+curl -fsSL https://raw.githubusercontent.com/kjocevicius/lazy-wiki/main/install.sh | bash -s -- --cli-only --acp
 ```
 
-`--acp` includes the optional SDK for standalone [ACP generation](usage.md#reopen-without-the-original-chat).
-If uv warns that its tool directory is not on `PATH`, fix that before starting a
-new agent session. Verify the CLI with `lwiki --version`. Rerun the installer to
-update the CLI and selected integrations; pass `--acp` again if you use it.
+`--acp` adds the optional SDK for standalone [ACP generation](usage.md#reopen-without-the-original-chat);
+pass it again when updating. If uv warns that its tool directory is not on
+`PATH`, fix that before starting a new agent session.
 
-## Install the CLI manually
+## CLI only
 
 ```bash
-uv tool install 'lazy-wiki @ git+ssh://git@github.com/kjocevicius/lazy-wiki.git@main'
+uv tool install lazy-wiki   # or: pipx install lazy-wiki
 ```
 
-Use `lazy-wiki[acp]` in the requirement to include ACP. The package requires
-Python 3.12 or later. You can also install it with `pipx install` using the same
-quoted requirement and a compatible Python interpreter.
+Use `lazy-wiki[acp]` to include ACP. Requires Python 3.12 or later.
 
 ## Agent setup
 
-The pi, omp, Claude Code, Codex, and Cursor plugins include a small skill stub
-that loads its instructions from `lwiki skill`, so updating the CLI updates the
-instructions. These are the manual setup steps if you didn't select an agent in
-the installer.
+These are the installer's agent steps, for manual setup. The pi, omp, Claude
+Code, Codex, and Cursor plugins ship a skill stub that loads its instructions
+from `lwiki` (install it first), so updating the CLI updates the instructions.
 
 ### pi
 
 ```bash
-pi install git:git@github.com:kjocevicius/lazy-wiki
+pi install git:github.com/kjocevicius/lazy-wiki
 ```
 
 ### omp
 
 ```bash
-omp plugin install git:git@github.com:kjocevicius/lazy-wiki
+omp plugin install git:github.com/kjocevicius/lazy-wiki
 ```
 
 ### Claude Code
 
 ```bash
-claude plugin marketplace add git@github.com:kjocevicius/lazy-wiki
+claude plugin marketplace add https://github.com/kjocevicius/lazy-wiki
 claude plugin install lazy-wiki@lazy-wiki
 ```
 
@@ -68,7 +59,7 @@ Invoke `/lazy-wiki:lazy-wiki`. Only the plugin's skill starts the monitor.
 ### Codex
 
 ```bash
-codex plugin marketplace add git@github.com:kjocevicius/lazy-wiki
+codex plugin marketplace add https://github.com/kjocevicius/lazy-wiki
 codex plugin add lazy-wiki@lazy-wiki
 ```
 
@@ -93,7 +84,7 @@ provider in `/statusline` to restore the standard footer. This setting is CLI-on
 ### Cursor
 
 ```bash
-agent plugin marketplace add git@github.com:kjocevicius/lazy-wiki
+agent plugin marketplace add https://github.com/kjocevicius/lazy-wiki
 ```
 
 In an `agent` session, use `/plugin` to install `lazy-wiki`. Then invoke

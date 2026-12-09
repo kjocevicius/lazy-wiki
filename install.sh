@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# Install or update lwiki and selected agent integrations from GitHub.
+# Install or update lwiki from PyPI and selected agent integrations from GitHub.
 set -eo pipefail
 
-repo=git@github.com:kjocevicius/lazy-wiki
-source_url=git+ssh://git@github.com/kjocevicius/lazy-wiki.git@main
+repo=github.com/kjocevicius/lazy-wiki
 package=lazy-wiki
 agents=(pi omp claude codex cursor opencode)
 selected=()
@@ -50,10 +49,9 @@ for name in "${selected[@]}"; do
   executable=$(agent_command "$name") || die "Unknown agent: $name"
   command -v "$executable" >/dev/null || die "Install $executable before selecting $name"
 done
-command -v git >/dev/null || die 'Install Git first'
 command -v uv >/dev/null || die 'Install uv first: https://docs.astral.sh/uv/getting-started/installation/'
 
-uv tool install --upgrade "$package @ $source_url"
+uv tool install --upgrade "$package"
 
 install_opencode() {
   local dest="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/lazy-wiki"
@@ -64,24 +62,26 @@ install_opencode() {
 }
 
 install_agent() {
-  local listing market
+  local listing market source
   case "$1" in
     pi)
       listing=$(pi list) || return
-      if [[ $listing == *"git:$repo"* ]]; then pi update "git:$repo"
+      # Update an existing install under its recorded source (older installs used SSH).
+      source=$(grep -o "git:[^[:space:]]*kjocevicius/lazy-wiki" <<< "$listing" | head -n 1) || :
+      if [[ -n $source ]]; then pi update "$source"
       else pi install "git:$repo"; fi ;;
     omp) omp plugin install --force "git:$repo" ;;
     claude)
       listing=$(claude plugin marketplace list) || return
       if [[ $listing == *lazy-wiki* ]]; then claude plugin marketplace update lazy-wiki || return
-      else claude plugin marketplace add "$repo" || return; fi
+      else claude plugin marketplace add "https://$repo" || return; fi
       listing=$(claude plugin list) || return
       if [[ $listing == *lazy-wiki@lazy-wiki* ]]; then claude plugin update lazy-wiki@lazy-wiki
       else claude plugin install lazy-wiki@lazy-wiki; fi ;;
     codex)
       listing=$(codex plugin marketplace list) || return
       market=$(awk '$1 == "lazy-wiki" {sub(/^[^[:space:]]+[[:space:]]+/, ""); print; exit}' <<< "$listing")
-      if [[ -z $market ]]; then codex plugin marketplace add "$repo" || return
+      if [[ -z $market ]]; then codex plugin marketplace add "https://$repo" || return
       elif [[ $market == "${CODEX_HOME:-$HOME/.codex}/.tmp/marketplaces/"* ]]; then
         codex plugin marketplace upgrade lazy-wiki || return
       else
@@ -91,7 +91,7 @@ install_agent() {
     cursor)
       listing=$(agent plugin marketplace list) || return
       if [[ $listing == *lazy-wiki* ]]; then agent plugin marketplace update lazy-wiki || return
-      else agent plugin marketplace add "$repo" || return; fi
+      else agent plugin marketplace add "https://$repo" || return; fi
       printf '%s\n' 'Cursor: open /plugin in an agent session and install lazy-wiki.' ;;
     opencode) install_opencode ;;
   esac

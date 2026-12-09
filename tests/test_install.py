@@ -28,14 +28,14 @@ class Installer(unittest.TestCase):
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.log.read_text().splitlines()
-        self.assertTrue(any(line.startswith("uv tool install --upgrade lazy-wiki @ git+") for line in calls))
+        self.assertIn("uv tool install --upgrade lazy-wiki", calls)
         self.assertTrue(all(line.startswith("uv ") for line in calls), calls)
 
     def test_explicit_agent_and_acp_install_only_selected_components(self):
         result = self.install("--agent", "omp", "--acp")
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.log.read_text().splitlines()
-        self.assertTrue(any(line.startswith("uv tool install --upgrade lazy-wiki[acp] @ git+") for line in calls))
+        self.assertIn("uv tool install --upgrade lazy-wiki[acp]", calls)
         self.assertTrue(any(line.startswith("omp plugin install ") for line in calls))
         self.assertFalse(any(line.startswith("pi ") for line in calls))
 
@@ -44,6 +44,17 @@ class Installer(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Unknown agent", result.stderr)
         self.assertFalse(self.log.exists())
+
+    def test_pi_updates_an_existing_ssh_install_in_place(self):
+        pi = self.home / "pi"
+        pi.write_text('#!/bin/sh\nprintf "pi %s\\n" "$*" >> "$INSTALL_LOG"\n'
+                      '[ "$1" = list ] && printf "  git:git@github.com:kjocevicius/lazy-wiki\\n    /p\\n"\n'
+                      'exit 0\n')
+        result = self.install("--agent", "pi")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.log.read_text().splitlines()
+        self.assertIn("pi update git:git@github.com:kjocevicius/lazy-wiki", calls)
+        self.assertFalse(any(line.startswith("pi install") for line in calls), calls)
 
     def test_codex_local_marketplace_is_not_upgraded(self):
         codex = self.home / "codex"

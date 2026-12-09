@@ -7,7 +7,7 @@ Copy `[lazy-wiki] <request>` from the browser into chat. To use `agent acp`, lau
 Install:
 
 ```bash
-agent plugin marketplace add git@github.com:kjocevicius/lazy-wiki
+agent plugin marketplace add https://github.com/kjocevicius/lazy-wiki
 ```
 
 Then `/plugin` and install `lazy-wiki`.
