@@ -1,7 +1,14 @@
 # lazy-wiki
 
-Turn a question about a repository into a short answer in your browser. Open a
-**Dig deeper** link to read a saved page or ask your coding agent to write it on demand.
+Ask a question about a codebase. Get a short answer with source references.
+Click **Dig deeper** to generate the next page.
+
+<picture>
+  <source srcset="./docs/demo.gif">
+  <img src="https://raw.githubusercontent.com/kjocevicius/lazy-wiki/main/docs/demo.gif" alt="The lazy-wiki browser asks how hiking trails are sorted, shows an answer with file and line references, then generates and displays the answer to an unwritten Dig deeper question.">
+</picture>
+
+Recorded with Codex ACP on a sample repository. Waits are shortened.
 
 ## First wiki
 
