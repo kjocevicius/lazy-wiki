@@ -2,7 +2,7 @@
 # Install or update lwiki from PyPI and selected agent integrations from GitHub.
 set -eo pipefail
 
-repo=git@github.com:kjocevicius/lazy-wiki
+repo=github.com/kjocevicius/lazy-wiki
 package=lazy-wiki
 agents=(pi omp claude codex cursor opencode)
 selected=()
@@ -62,24 +62,26 @@ install_opencode() {
 }
 
 install_agent() {
-  local listing market
+  local listing market source
   case "$1" in
     pi)
       listing=$(pi list) || return
-      if [[ $listing == *"git:$repo"* ]]; then pi update "git:$repo"
+      # Update an existing install under its recorded source (older installs used SSH).
+      source=$(grep -o "git:[^[:space:]]*kjocevicius/lazy-wiki" <<< "$listing" | head -n 1) || :
+      if [[ -n $source ]]; then pi update "$source"
       else pi install "git:$repo"; fi ;;
     omp) omp plugin install --force "git:$repo" ;;
     claude)
       listing=$(claude plugin marketplace list) || return
       if [[ $listing == *lazy-wiki* ]]; then claude plugin marketplace update lazy-wiki || return
-      else claude plugin marketplace add "$repo" || return; fi
+      else claude plugin marketplace add "https://$repo" || return; fi
       listing=$(claude plugin list) || return
       if [[ $listing == *lazy-wiki@lazy-wiki* ]]; then claude plugin update lazy-wiki@lazy-wiki
       else claude plugin install lazy-wiki@lazy-wiki; fi ;;
     codex)
       listing=$(codex plugin marketplace list) || return
       market=$(awk '$1 == "lazy-wiki" {sub(/^[^[:space:]]+[[:space:]]+/, ""); print; exit}' <<< "$listing")
-      if [[ -z $market ]]; then codex plugin marketplace add "$repo" || return
+      if [[ -z $market ]]; then codex plugin marketplace add "https://$repo" || return
       elif [[ $market == "${CODEX_HOME:-$HOME/.codex}/.tmp/marketplaces/"* ]]; then
         codex plugin marketplace upgrade lazy-wiki || return
       else
@@ -89,7 +91,7 @@ install_agent() {
     cursor)
       listing=$(agent plugin marketplace list) || return
       if [[ $listing == *lazy-wiki* ]]; then agent plugin marketplace update lazy-wiki || return
-      else agent plugin marketplace add "$repo" || return; fi
+      else agent plugin marketplace add "https://$repo" || return; fi
       printf '%s\n' 'Cursor: open /plugin in an agent session and install lazy-wiki.' ;;
     opencode) install_opencode ;;
   esac

@@ -5,8 +5,12 @@ Turn a question about a repository into a short answer in your browser. Open a
 
 ## First wiki
 
-1. Use the [quick installer](https://github.com/kjocevicius/lazy-wiki/blob/main/docs/install.md#quick-install) to install `lwiki`
-   and select your agent integration.
+1. Install `lwiki` and pick your agent integration ([details](https://github.com/kjocevicius/lazy-wiki/blob/main/docs/install.md)):
+
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/kjocevicius/lazy-wiki/main/install.sh | bash
+   ```
+
 2. Start a new agent session in the repository you want to explore and ask:
 
    > Use lazy-wiki to explain how this repository is organized.
