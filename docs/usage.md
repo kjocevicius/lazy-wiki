@@ -12,11 +12,14 @@ pages without the original chat. [Install the CLI with `--acp`](install.md) and
 install an adapter from the table below. From the repository the wiki documents, run:
 
 ```bash
-lwiki serve --acp omp --topic my-topic
+lwiki serve --acp codex
 ```
 
-The topic must already have an `index.md`. To open the topic list without an ACP
-adapter, run `lwiki serve`. Use `lwiki status` to check a running server.
+Ask a question on the browser home to create a topic, or select a saved topic.
+To reopen a saved topic directly, add `--topic my-topic`. If the server stops
+before saving the first page, reopen that topic with ACP to resume the question.
+Run `lwiki serve` without an ACP adapter to browse saved topics without generating
+new ones from the home. Use `lwiki status` to check a running server.
 
 | `--acp` value | Command on `PATH` |
 | --- | --- |

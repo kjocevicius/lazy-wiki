@@ -48,6 +48,8 @@ from .wiki_roots import (
 from .wiki_status import read_pidfile
 
 REWAKE_S = 300  # re-send a request if the page still doesn't exist after this long
+QUESTION_LIMIT = 500
+QUESTION_FILE = "_question"
 
 ROOT = Path()
 RELATED = {}
@@ -207,6 +209,19 @@ def topic_url(key, topic):
     return f"/_worktrees/{key}/{topic}/" if key else f"/{topic}/"
 
 
+def topic_question(topic):
+    marker = topic / QUESTION_FILE
+    try:
+        if not marker.is_symlink() and marker.is_file():
+            with marker.open(encoding="utf-8") as file:
+                question = file.read(QUESTION_LIMIT + 1)
+            if len(question) <= QUESTION_LIMIT:
+                return question.strip()
+    except (OSError, UnicodeError):
+        pass
+    return ""
+
+
 def doc(title, body, refresh=False, markdown=False, mtime=None, copy=None, page=None, warnings=(), nav="", topics=False,
         store_key="", stubs=None, content=None):
     """page: (topic, name) of a written page; adds the ask box, selection button and limit banner."""
@@ -265,6 +280,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(403, doc("forbidden", "Forbidden."))
         if self.path == "/_act":
             return self.act(form)
+        if self.path == "/_topic":
+            return self.create_topic(form)
         if self.path == "/_permission" and writer:
             path = self.action_path(form)
             if path is None:
@@ -280,7 +297,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, "")
         if self.path == "/_retry" and writer:
             path = self.action_path(form)
-            if path is None or (not path.is_file() and not self.valid_stub(path)):
+            if path is None or (not path.is_file() and self.stub_request(path) is None):
                 return self.not_found()
             start_generation(PageRequest(path), form.get("store", ""), retry=True)
             location = topic_url(form.get("store", ""), form["topic"]) + path.name
@@ -290,6 +307,30 @@ class Handler(BaseHTTPRequestHandler):
         log("stopped from the browser")
         self.reply(200, doc("stopped", "lazy-wiki server stopped. You can close this pane."))
         threading.Thread(target=self.server.shutdown).start()  # shutdown() blocks until serve_forever returns
+
+    def create_topic(self, form):
+        if not (writer and store_writable("", CONTEXT_ROOTS)):
+            return self.not_found()
+        question = form.get("question", "").strip()
+        if not question or len(question) > QUESTION_LIMIT:
+            return self.reply(400, doc("Question required", "Enter a question of up to 500 characters.", topics=True))
+        slug = re.sub(r"[^a-z0-9]+", "-", question.lower()).strip("-")[:40].rstrip("-") or "topic"
+        topic, number = slug, 1
+        try:
+            while True:
+                directory = ROOT / topic  # slug and suffix contain only URL-safe NAME characters
+                try:
+                    directory.mkdir()
+                    break
+                except FileExistsError:
+                    number += 1
+                    topic = f"{slug}-{number}"
+            with (directory / QUESTION_FILE).open("x", encoding="utf-8") as file:
+                file.write(question)
+        except OSError as error:
+            log(f"could not save topic: {error}")
+            return self.reply(500, doc("Topic not saved", "Could not save your question.", topics=True))
+        self.reply(303, "", [("Location", topic_url("", topic))])
 
     def act(self, form):
         """Ask box and selection: 'ask'/'explain' link a new page and request it; 'change' requests an edit."""
@@ -368,7 +409,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.not_found()
         writable = store_writable(store_key, roots)
         if query == "ready":
-            if not path.is_file() and not self.valid_stub(path):
+            if not path.is_file() and self.stub_request(path) is None:
                 return self.not_found()
             if writable and not writer:
                 wake_generation(path)
@@ -376,7 +417,7 @@ class Handler(BaseHTTPRequestHandler):
         if query == "draft":
             if not writable or not (writer or stream_stdin):
                 return self.not_found()
-            if not path.is_file() and not self.valid_stub(path):
+            if not path.is_file() and self.stub_request(path) is None:
                 return self.not_found()
             return self.draft_status(path)
         if query == "edit" and writable and writer and path.is_file():
@@ -387,12 +428,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(303, "", [("Location", raw)])
         if path.is_file():
             return self.get_page(topic, page, path, query, store_key, writable)
-        if not self.valid_stub(path):
-            return self.not_found("Not found. Only pages linked from an existing page are generated.")
+        if (request := self.stub_request(path)) is None:
+            return self.not_found("Not found. Only requested topics and pages linked from an existing page are generated.")
         if not writable:
             return self.reply(404, doc("Context root", "Open this wiki from its context root to generate missing pages.",
                                        store_key=store_key))
-        self.get_stub(topic, page, path, store_key)
+        self.get_stub(request, store_key)
 
     def search(self, query):
         results, incomplete = [], False
@@ -442,9 +483,13 @@ class Handler(BaseHTTPRequestHandler):
             content += "<p>Some pages could not be searched; results may be incomplete.</p>"
         self.reply(200, doc("Search", "", content=content, topics=True), [("Cache-Control", "no-store")])
 
-    def valid_stub(self, path):
-        return (path.resolve() == path and path.parent.is_dir()
-                and is_stub(path.parent, path.stem))
+    def stub_request(self, path):
+        if path.resolve() != path or not path.parent.is_dir():
+            return None
+        if writer and path.name == "index.md" and (question := topic_question(path.parent)):
+            return PageRequest(path, "topic", question)
+        if is_stub(path.parent, path.stem):
+            return PageRequest(path)
 
     def draft_status(self, path):
         key = str(path)
@@ -487,17 +532,48 @@ class Handler(BaseHTTPRequestHandler):
         mtime = f"{max(d.stat().st_mtime_ns for d in directories)}-{agent.MODE}"
         if query == "mtime":
             return self.reply(200, mtime, ctype="text/plain")
-        def label(path):
-            return (topic_title(path) or path.name).replace("[", "(").replace("]", ")")
+        context = active_context(CONTEXT_ROOTS)
+        title = f"{context.name} wiki" if context and context.name else "Repository wiki"
+        example = "How is this repository organized?"
+        if writer and store_writable("", CONTEXT_ROOTS):
+            intro = ('<form id="topic-start" method="post" action="/_topic">'
+                     f'<input type="hidden" name="token" value="{TOKEN}">'
+                     '<label for="topic-question">What would you like to know?</label>'
+                     f'<div><input id="topic-question" name="question" type="text" maxlength="{QUESTION_LIMIT}" '
+                     'aria-describedby="topic-example" required><button>Ask</button></div>'
+                     f'<p id="topic-example">Example: {example}</p></form>')
+        elif writer:
+            intro = "<p>No repository context is available to start a topic.</p>"
+        else:
+            host = html.escape(agent_name) if agent_name else "your coding agent"
+            command = {
+                "Claude Code": "/lazy-wiki:lazy-wiki",
+                "Codex": "$lazy-wiki:lazy-wiki",
+                "Pi": "/skill:lazy-wiki",
+                "omp": "/skill:lazy-wiki",
+            }.get(agent_name)
+            invocation = f'<code>{command}</code> {example}' if command else "Use lazy-wiki to explain how this repository is organized."
+            intro = f"<p>To start a new topic, send this to {host} in chat:</p><blockquote>{invocation}</blockquote>"
 
-        lines = [f"- [{label(d)}]({d.name}/)" for d in topics]
-        if shared:
-            lines.extend(("", "## Worktree wikis", ""))
-            for key, workspace, path in shared:
-                worktree = workspace.name.replace("[", "(").replace("]", ")").replace("\n", " ")
-                lines.append(f"- [{label(path)}](/_worktrees/{key}/{path.name}/) ({worktree})")
-        self.reply(200, doc("lazy-wiki", html.escape("# lazy-wiki\n" + ("\n".join(lines) or "No topics yet.")),
-                            markdown=True, mtime=mtime))
+        def item(path, key="", workspace=None):
+            url = topic_url(key, path.name)
+            label = topic_title(path)
+            if not label and not ((index := checked_page(path.parent, path.name, "index")) and index.is_file()):
+                label = topic_question(path)
+                if not (label and writer and store_writable(key, store_info(key)[1])):
+                    first = next((p.name for p in sorted(path.glob("*.md")) if not p.is_symlink() and p.is_file()
+                                  and checked_page(path.parent, path.name, p.stem) == p), "")
+                    url = url + first if first else ""
+            label = html.escape(label or path.name)
+            link = f'<a href="{html.escape(url)}">{label}</a>' if url else f"{label} <small>(no index yet)</small>"
+            return f'<li>{link}{f" <small>({html.escape(workspace.name)})</small>" if workspace else ""}</li>'
+
+        saved = f'<ul>{"".join(item(path) for path in topics)}</ul>' if topics else "<p>No topics yet.</p>"
+        worktrees = "".join(item(path, key, workspace) for key, workspace, path in shared)
+        if worktrees:
+            worktrees = f"<h2>Worktree wikis</h2><ul>{worktrees}</ul>"
+        content = f'<main id="topic-home"><h1>{html.escape(title)}</h1>{intro}<h2>Saved topics</h2>{saved}{worktrees}</main>'
+        self.reply(200, doc(title, "", content=content, mtime=mtime))
 
     def get_page(self, topic, page, path, query, store_key, writable):
         topic_dir = path.parent
@@ -522,12 +598,14 @@ class Handler(BaseHTTPRequestHandler):
                             copy=("Copy path", str(path)), page=(topic, page) if writable else None,
                             warnings=lint(md) if writable else (), topics=not writable, store_key=store_key, stubs=stubs))
 
-    def get_stub(self, topic, page, path, store_key):
-        """A linked page that isn't written yet: request it from the agent (again after REWAKE_S) and show a waiting page."""
+    def get_stub(self, request, store_key):
+        """Generate a requested page and show a waiting page."""
+        path = request.path
+        topic, page = path.parent.name, path.stem
         if writer:
-            start_generation(PageRequest(path), store_key)
+            start_generation(request, store_key)
             return self.draft_page(topic, page, path, store_key)
-        request, since = wake_generation(path, PageRequest(path))
+        request, since = wake_generation(path, request)
         request = f"[lazy-wiki] {request.message()}"
         if stream_stdin:
             return self.draft_page(topic, page, path, store_key, copy=("Copy request", request))
