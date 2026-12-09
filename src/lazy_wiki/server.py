@@ -68,7 +68,9 @@ lock = threading.Lock()
 WEB = Path(__file__).with_name("web")
 # The token stops other websites from posting a stop request to this localhost port.
 TOKEN = secrets.token_urlsafe(16)
-STOP = (f'<form method="post" action="/_stop" onsubmit="return confirm(\'Stop the lazy-wiki server?\')">'
+# Two clicks instead of confirm(): terminal-browser disables JS dialogs, so confirm() returns false there.
+STOP = (f'<form method="post" action="/_stop" onsubmit="if (this.dataset.armed) return true; this.dataset.armed = 1;'
+        f' this.querySelector(\'button\').textContent = \'Click again to stop\'; return false">'
         f'<input type="hidden" name="token" value="{TOKEN}"><button>Stop server</button></form>')
 # Copies a page path or request text, so the user can paste it into the agent chat.
 COPY = ('<button data-text="{text}" onclick="navigator.clipboard.writeText(this.dataset.text)'
