@@ -10,21 +10,46 @@ Click **Dig deeper** to generate the next page.
 
 Recorded with Codex ACP on a sample repository. Waits are shortened.
 
-## First wiki
+## Quickstart
 
-1. Install `lwiki` and pick your agent integration ([details](https://github.com/kjocevicius/lazy-wiki/blob/main/docs/install.md)):
+Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/getting-started/installation/).
+Use your current lazy-wiki checkout and branch if you already have one. Otherwise, clone it:
+
+```bash
+git clone https://github.com/kjocevicius/lazy-wiki.git
+cd lazy-wiki
+```
+
+1. From the lazy-wiki checkout, install the CLI with ACP support:
 
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/kjocevicius/lazy-wiki/main/install.sh | bash
+   uv tool install '.[acp]'
    ```
 
-2. Start a new agent session in the repository you want to explore and ask:
+2. Install the [Codex ACP adapter](https://github.com/agentclientprotocol/codex-acp#installation) so `codex-acp` is on your `PATH`, and [sign in to Codex](https://developers.openai.com/codex/auth/).
+3. From the checkout you want to explore, run:
 
-   > Use lazy-wiki to explain how this repository is organized.
+   ```bash
+   lwiki serve --acp codex --acp-completion-only
+   ```
 
-3. Follow the **Dig deeper** links in the page the agent opens. If the toolbar
-   says **Manual**, copy the displayed `[lazy-wiki] ...` request into the same
-   chat. The waiting page reloads when the agent saves the answer.
+   Completion-only mode shows each page once the agent has saved it.
+
+4. In the browser, enter a question and click **Ask**. Open an unwritten **Dig deeper** link to generate the next page.
+
+## Use from an agent chat
+
+Run `lwiki setup <host>` with a host from this table, then start a new agent session in the checkout you want to explore:
+
+| Host | In the agent chat |
+| --- | --- |
+| `pi` | `/lazy-wiki <question>` |
+| `omp` | `/lazy-wiki <question>` |
+| `claude` | `/lazy-wiki:lazy-wiki <question>` |
+| `codex` | `$lazy-wiki:lazy-wiki <question>` |
+| `opencode` | Say “Use the lazy-wiki skill” followed by your question. |
+
+If the viewer asks for a manual handoff, paste the displayed `[lazy-wiki] ...` request into the same chat.
 
 ## Docs
 
