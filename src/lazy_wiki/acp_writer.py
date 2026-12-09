@@ -36,6 +36,9 @@ def page_prompt(request, original=None):
     ]
     if original is not None:
         sections.extend([f"Change instruction: {request.text}", f"Saved page:\n\n{original.decode('utf-8', errors='replace')}"])
+    elif request.kind == "topic":
+        sections[0] = "Research the first question for a new wiki topic in the current repository."
+        sections.append(f"First question: {request.question}")
     elif request.parent:
         sections.append(request.question)
         parent = path.with_name(request.parent)

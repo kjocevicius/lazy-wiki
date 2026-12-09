@@ -226,10 +226,11 @@ for line in sys.stdin:
         self.assertIn("recovery", result)
         self.assertIn("Clarify the flow", result["recovery"])
 
-    def start(self, *args, env=ENV, context_roots=None, immediate_rewake=False):
-        self.root = Path(tempfile.mkdtemp())
-        (self.root / "t").mkdir()
-        (self.root / "t" / "index.md").write_text("# T\n[deeper](a.md) [ext](https://x.dev)\n")
+    def start(self, *args, env=ENV, context_roots=None, immediate_rewake=False, root=None):
+        self.root = root or Path(tempfile.mkdtemp())
+        if root is None:
+            (self.root / "t").mkdir()
+            (self.root / "t" / "index.md").write_text("# T\n[deeper](a.md) [ext](https://x.dev)\n")
         if context_roots:
             (self.root / "metadata.json").write_text(json.dumps({"context-roots": [str(root) for root in context_roots]}))
         entry = [*CLI, "serve"]
@@ -249,10 +250,16 @@ for line in sys.stdin:
         self.assertEqual(code, 200)
         self.assertIn('name="viewport" content="width=device-width, initial-scale=1"', body)
         self.assertIn('title="Copy and paste requests into chat">Manual</span>', body)
+        self.assertIn('<a href="/">Topics</a>', body)
+        self.assertIn('<a id="current-topic" href="/t/">T</a>', body)
+        self.assertRegex(body, r'<details id="tools"><summary>Tools</summary><div>.*>Copy path</button>.*>Stop server</button>')
         self.assertIn('data-stubs="{&quot;a&quot;: &quot;manual request&quot;}"', body)
         self.assertEqual(get(self.url + "_marked.js")[0], 200)  # pages render with it
         code, body = get(self.url + "t/a.md")
         self.assertEqual(code, 202)
+        self.assertIn('<a id="current-topic" href="/t/">T</a>', body)
+        self.assertIn('<h1 class="pending-question">deeper</h1>', body)
+        self.assertIn('>Copy request</button><textarea hidden readonly aria-label="Copy request text"', body)
         self.assertIn('http-equiv="refresh"', body)
         self.assertIn(f'data-text="[lazy-wiki] generate {(self.root / "t" / "a.md").resolve()}"', body)  # wake none: user pastes it
         self.assertEqual(get(self.url + "t/b.md")[0], 404)  # not linked: never generated
@@ -268,6 +275,29 @@ for line in sys.stdin:
         before = get(self.url + "t/a.md?mtime")[1]
         os.utime(self.root / "t" / "a.md", ns=(0, int(before.split("-")[0]) + 1))  # an agent rewrite changes mtime
         self.assertNotEqual(get(self.url + "t/a.md?mtime")[1], before)  # open pages reload on this
+
+    def test_manual_home_shows_how_to_start_and_lists_saved_topics(self):
+        self.start("--host", "codex")
+        (self.root / "t" / "index.md").write_text("# Topics [with] <brackets>\n")
+        fallback = self.root / "unfinished"
+        fallback.mkdir()
+        (fallback / "child.md").write_text("# Saved child\n")
+        code, body = get(self.url)
+        self.assertEqual(code, 200)
+        self.assertIn(f"<h1>{Path.cwd().name} wiki</h1>", body)
+        self.assertIn("<code>$lazy-wiki:lazy-wiki</code> How is this repository organized?", body)
+        self.assertNotIn('id="topic-start"', body)
+        self.assertIn('<a href="/t/">Topics [with] &lt;brackets&gt;</a>', body)
+        self.assertIn('<a href="/unfinished/child.md">unfinished</a>', body)
+        self.assertIn('<a id="current-topic" href="/unfinished/child.md">unfinished</a>',
+                      get(self.url + "unfinished/child.md")[1])
+        token = re.search(r'name="token" value="([^"]+)"', body)[1]
+        request = urllib.request.Request(self.url + "_topic", data=urllib.parse.urlencode(
+            {"token": token, "question": "Can manual mode create a topic?"}).encode())
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            urllib.request.urlopen(request)
+        self.assertEqual(error.exception.code, 404)
+        error.exception.close()
 
     def test_page_tree(self):
         self.start()
@@ -297,13 +327,16 @@ for line in sys.stdin:
                                        "text": 'a "quoted" phrase'}).encode()
         with urllib.request.urlopen(urllib.request.Request(self.url + "_act", data=form)) as response:
             route = json.load(response)["go"].lstrip("/")
+        waiting = get(self.url + route)[1]
+        self.assertIn('<h1 class="pending-question">Explain &quot;a &quot;quoted&quot; phrase&quot;</h1>', waiting)
+        self.assertIn('<a id="current-topic" href="/t/">T</a>', waiting)
         self.assertEqual(get(self.url + route + "?ready"), (200, "waiting"))
         self.assertEqual(get(self.url + route + "?draft")[0], 200)
         p.terminate()
         requests = p.communicate(timeout=5)[0].splitlines()
-        self.assertEqual(len(requests), 3)
+        self.assertEqual(len(requests), 4)
         self.assertIn('explain "a "quoted" phrase" as used in index.md', requests[0])
-        self.assertEqual(requests[1:], [requests[0], requests[0]])
+        self.assertEqual(requests, [requests[0]] * 4)
 
     def test_link_selection_skips_tilde_fences(self):
         self.assertEqual(link_selection("~~~text\nphrase\n~~~\n\nphrase\n", "phrase", "1.md"),
@@ -414,12 +447,16 @@ for line in sys.stdin:
                 try:
                     url = server_url(process)
                     route = f"_worktrees/{store.name}/shared/"
-                    self.assertIn(f"(/{route})", get(url)[1])
+                    self.assertIn(f'<a href="/{route}">Worktree index</a>', get(url)[1])
                     self.assertIn("# Main index", get(url + "shared/")[1])
                     self.assertIn("# Worktree index", get(url + route)[1])
                     self.assertIn(f"Context root <code>{worktree}</code>", get(url + route)[1])
-                    self.assertIn("# Worktree child", get(url + route + "child.md")[1])
-                    self.assertEqual(get(url + route + "missing.md")[0], 404)
+                    child = get(url + route + "child.md")[1]
+                    self.assertIn("# Worktree child", child)
+                    self.assertIn(f'<a id="current-topic" href="/{route}">Worktree index</a>', child)
+                    code, blocked_page = get(url + route + "missing.md")
+                    self.assertEqual(code, 404)
+                    self.assertIn(f'<a id="current-topic" href="/{route}">Worktree index</a>', blocked_page)
                     resolve = [*CLI, "resolve", f"generate {topic / 'missing.md'}"]
                     blocked = subprocess.run(resolve, cwd=main, env=env, capture_output=True, text=True, check=False)
                     self.assertIn("Wiki is not writable", blocked.stderr)
@@ -430,7 +467,10 @@ for line in sys.stdin:
                     body = get(url + route)[1]
                     self.assertIn(f"Context root <code>{main}</code>", body)
                     token = re.search(r'"token": "([^"]+)"', body)[1]
-                    self.assertEqual(get(url + route + "missing.md")[0], 202)
+                    code, waiting = get(url + route + "missing.md")
+                    self.assertEqual(code, 202)
+                    self.assertIn(f'<a id="current-topic" href="/{route}">Worktree index</a>', waiting)
+                    self.assertIn('<h1 class="pending-question">Missing</h1>', waiting)
                     allowed = subprocess.check_output(resolve, cwd=main, env=env, text=True)
                     self.assertEqual(json.loads(allowed)["question"], "Missing")
                     request = urllib.request.Request(url + "_act", data=urllib.parse.urlencode({
@@ -444,10 +484,10 @@ for line in sys.stdin:
                     process.terminate()
                     process.communicate(timeout=5)
 
-    def wait_for_draft(self, predicate, page="a"):
+    def wait_for_draft(self, predicate, page="a", topic="t"):
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
-            code, body = get(self.url + f"t/{page}.md?draft")
+            code, body = get(self.url + f"{topic}/{page}.md?draft")
             self.assertEqual(code, 200)
             snapshot = json.loads(body)
             if predicate(snapshot):
@@ -460,6 +500,8 @@ for line in sys.stdin:
         body = get(self.url + "t/a.md")[1]
         self.assertIn("draft-preview", body)
         self.assertIn('title="Draft preview">omp - Live session</span>', body)
+        self.assertIn('<a id="current-topic" href="/t/">T</a>', body)
+        self.assertIn('<h1 class="pending-question">deeper</h1>', body)
         target = self.root.resolve() / "t" / "a.md"
         self.assertEqual(p.stdout.readline().strip(), f"LAZYWIKI generate {target}")
         p.stdin.write(json.dumps({"path": str(target), "draft": "# A draft"}) + "\n")
@@ -472,7 +514,7 @@ for line in sys.stdin:
         p.terminate()
         self.assertEqual(p.wait(timeout=5), 0)
 
-    def start_acp(self, *args, context_roots=None):
+    def start_acp(self, *args, context_roots=None, root=None):
         agent_dir = tempfile.TemporaryDirectory()
         self.addCleanup(agent_dir.cleanup)
         folder = Path(agent_dir.name)
@@ -501,7 +543,10 @@ for line in sys.stdin:
         prompt = request["params"]["prompt"][0]["text"]
         with (folder / "calls").open("a") as log:
             log.write("prompt\n")
-        assert "Link text in index.md: deeper" in prompt or "Clarify the answer" in prompt or "Second question" in prompt
+        if question := re.search(r"(?m)^First question: (.+)$", prompt):
+            (folder / "question").write_text(question[1])
+        else:
+            assert "Link text in index.md: deeper" in prompt or "Clarify the answer" in prompt or "Second question" in prompt
         if (folder / "permission").exists():
             params = {"sessionId": "test", "toolCall": {"toolCallId": "tool", "title": "Read fixture"},
                       "options": [{"optionId": "once", "kind": "allow_once", "name": "Allow once"}]}
@@ -529,8 +574,56 @@ for line in sys.stdin:
         result = {"stopReason": "end_turn" if stop == "invalid" else stop}
     print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
 """)
-        self.start("--acp-command", shlex.join([sys.executable, str(script)]), *args, context_roots=context_roots)
+        self.start("--acp-command", shlex.join([sys.executable, str(script)]), *args,
+                   context_roots=context_roots, root=root)
         return folder
+
+    @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
+    def test_acp_home_starts_and_reopens_a_topic(self):
+        def post(url, token, question):
+            return urllib.request.urlopen(urllib.request.Request(url + "_topic", data=urllib.parse.urlencode(
+                {"token": token, "question": question, "topic": "../outside"}).encode()))
+
+        folder = self.start_acp()
+        code, body = get(self.url)
+        self.assertEqual(code, 200)
+        self.assertIn('id="topic-start" method="post" action="/_topic"', body)
+        self.assertIn("Example: How is this repository organized?", body)
+        token = re.search(r'name="token" value="([^"]+)"', body)[1]
+        question = "../??  & 🧭"
+        for bad_token, bad_question, expected in (("", question, 403), (token, "  ", 400)):
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                post(self.url, bad_token, bad_question)
+            self.assertEqual(error.exception.code, expected)
+            error.exception.close()
+        with post(self.url, token, question) as response:
+            self.assertEqual(response.geturl(), self.url + "topic/")
+            self.assertEqual(response.status, 202)
+            waiting = response.read().decode()
+            self.assertIn('<a id="current-topic" href="/topic/">topic</a>', waiting)
+            self.assertIn('<h1 class="pending-question">../??  &amp; 🧭</h1>', waiting)
+        self.wait_for_draft(lambda snapshot: snapshot["draft"] == "# A", page="index", topic="topic")
+        self.assertEqual((folder / "question").read_text(), question)
+        self.assertFalse((self.root / "topic" / "index.md").exists())
+        self.assertIn('<a href="/topic/">../??  &amp; 🧭</a>', get(self.url)[1])
+        self.assertEqual(get(self.url + "topic/unknown.md")[0], 404)
+        self.assertEqual(get(self.url + "%2e%2e%2foutside/")[0], 404)
+        folder.joinpath("finish").write_text("cancelled")
+        self.wait_for_draft(lambda snapshot: snapshot["state"] == "failed", page="index", topic="topic")
+        with urllib.request.urlopen(urllib.request.Request(
+                self.url + "_stop", data=urllib.parse.urlencode({"token": token}).encode())):
+            pass
+
+        restarted = self.start_acp(root=self.root)
+        restarted.joinpath("finish").write_text("end_turn")
+        token = re.search(r'name="token" value="([^"]+)"', get(self.url)[1])[1]
+        self.assertEqual(get(self.url + "topic/")[0], 202)
+        self.wait_for_draft(lambda snapshot: snapshot["state"] == "ready", page="index", topic="topic")
+        self.assertEqual((restarted / "question").read_text(), question)
+        self.assertIn('<a href="/topic/">A</a>', get(self.url)[1])
+        with post(self.url, token, question) as response:
+            self.assertEqual(response.geturl(), self.url + "topic-2/")
+        self.assertEqual({p.name for p in self.root.iterdir() if p.is_dir()}, {"t", "topic", "topic-2"})
 
     @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
     def test_standalone_acp_keeps_one_session_for_followups(self):
@@ -554,7 +647,10 @@ for line in sys.stdin:
                                        "text": "Clarify the answer"}).encode()
         with urllib.request.urlopen(urllib.request.Request(self.url + "_act", data=form)) as response:
             self.assertEqual(json.load(response)["go"], "/t/index.md?edit")
-        self.assertEqual(get(self.url + "t/index.md?edit")[0], 202)
+        code, waiting = get(self.url + "t/index.md?edit")
+        self.assertEqual(code, 202)
+        self.assertIn('<h1 class="pending-question">Clarify the answer</h1>', waiting)
+        self.assertIn('<a id="current-topic" href="/t/">T</a>', waiting)
         self.assertEqual(json.loads(get(self.url + "t/index.md?draft")[1])["state"], "generating")
         self.assertEqual(get(self.url + "t/")[0], 200)
         self.assertEqual(page.read_text(), original)
@@ -575,6 +671,8 @@ for line in sys.stdin:
             code, body = get(self.url + "t/a.md")
             self.assertEqual(code, 202)
             self.assertIn('title="Draft streaming">omp - ACP</span>', body)
+            self.assertIn('<a id="current-topic" href="/t/">T</a>', body)
+            self.assertIn('<h1 class="pending-question">deeper</h1>', body)
         self.wait_for_draft(lambda snapshot: snapshot["draft"] == "# A")
         self.assertFalse(target.exists())
         (folder / "finish").write_text("end_turn")
@@ -593,6 +691,7 @@ for line in sys.stdin:
             code, body = get(self.url + "t/a.md")
             self.assertEqual(code, 202)
             self.assertIn(f"Context root <code>{main}</code>", body)
+            self.assertIn(f"<h1>{main.name} wiki</h1>", get(self.url)[1])
             self.wait_for_draft(lambda snapshot: snapshot["state"] == "ready")
             self.assertEqual((agent / "cwd").read_text(), str(main))
 
