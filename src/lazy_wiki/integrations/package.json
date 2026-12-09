@@ -1,0 +1,9 @@
+{
+  "name": "lazy-wiki",
+  "private": true,
+  "description": "Answer questions about a system as short BLUF pages; linked pages are written when opened in a browser.",
+  "pi": {
+    "extensions": ["./extensions/lazy-wiki.ts"],
+    "skills": ["./skills"]
+  }
+}

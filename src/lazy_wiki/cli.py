@@ -9,7 +9,7 @@ import os
 from importlib.metadata import version
 from pathlib import Path
 
-from . import codex_status, page_commands, server
+from . import agent_setup, codex_status, page_commands, server
 from .acp_writer import COMMANDS
 
 
@@ -18,8 +18,9 @@ def print_page_format(_args):
 
 
 def print_skill(args):
-    name = "SKILL.md" if args.stub else f"{args.host or 'body'}.md"
-    print((Path(__file__).parent / "skill" / name).read_text(encoding="utf-8"), end="")
+    path = agent_setup.BUNDLE / "skills" / "lazy-wiki" / "SKILL.md" if args.stub else (
+        Path(__file__).parent / "skill" / f"{args.host or 'body'}.md")
+    print(path.read_text(encoding="utf-8"), end="")
 
 
 def run_codex_status(args):
@@ -80,6 +81,9 @@ def build_parser():
     skill.add_argument("host", nargs="?", choices=("claude", "codex", "omp"), help="print host-specific notes")
     skill.add_argument("--stub", action="store_true", help="print the SKILL.md stub to install in an agent's skills dir")
     command("codex-status", run_codex_status, "run the Codex status-line MCP provider")
+    setup = command("setup", agent_setup.setup, "install or update agent integrations")
+    setup.add_argument("agents", nargs="+", choices=tuple(agent_setup.SETUP), metavar="AGENT",
+                       help=f"one or more of: {', '.join(agent_setup.SETUP)}")
     return parser
 
 

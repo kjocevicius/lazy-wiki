@@ -32,45 +32,29 @@ Use `lazy-wiki[acp]` to include ACP. Requires Python 3.12 or later.
 
 ## Agent setup
 
-These are the installer's agent steps, for manual setup. The pi, omp, Claude
-Code, and Codex plugins ship a skill stub that loads its instructions from
-`lwiki` (install it first), so updating the CLI updates the instructions.
-
-### pi
+The installer runs `lwiki setup` for the agents you pick. To set up agents
+yourself, or to add one later:
 
 ```bash
-pi install git:github.com/kjocevicius/lazy-wiki
+lwiki setup pi omp claude codex opencode   # any subset
 ```
 
-### omp
-
-```bash
-omp plugin install git:github.com/kjocevicius/lazy-wiki
-```
+`lwiki setup` copies the plugin files bundled with the CLI to
+`${XDG_DATA_HOME:-~/.local/share}/lazy-wiki/integrations` and points each agent
+there with its own plugin command; nothing is cloned from GitHub. Rerun it after
+updating the CLI so Claude Code and Codex pick up the new version. pi and omp read
+the directory directly.
 
 ### Claude Code
-
-```bash
-claude plugin marketplace add https://github.com/kjocevicius/lazy-wiki
-claude plugin install lazy-wiki@lazy-wiki
-```
 
 Invoke `/lazy-wiki:lazy-wiki`. Only the plugin's skill starts the monitor.
 
 ### Codex
 
-```bash
-codex plugin marketplace add https://github.com/kjocevicius/lazy-wiki
-codex plugin add lazy-wiki@lazy-wiki
-```
-
 Invoke `$lazy-wiki:lazy-wiki`. Browser requests use the inherited
 `CODEX_THREAD_ID` and require `codex queue --resume` (verified with CLI 0.172.0).
 If delivery fails, copy the request into chat. Run `lwiki skill codex` for the
 persistent foreground server and readiness check.
-
-To update, run `codex plugin marketplace upgrade lazy-wiki`, then
-`codex plugin add lazy-wiki@lazy-wiki`.
 
 #### Optional CLI status line
 
@@ -84,9 +68,10 @@ provider in `/statusline` to restore the standard footer. This setting is CLI-on
 
 ### OpenCode
 
-Selecting `opencode` in the installer writes the skill stub to
-`${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/lazy-wiki/SKILL.md`. This works
-without the native plugin: copy browser follow-ups into chat when prompted.
+`lwiki setup opencode` writes the skill stub to
+`${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/lazy-wiki/SKILL.md`, unless that
+path is a symlink owned by a skill manager. This works without the native plugin:
+copy browser follow-ups into chat when prompted.
 
 For automatic browser handoff on OpenCode 1.x, also install the native plugin:
 
@@ -112,6 +97,5 @@ before resubmitting because the request may still be queued.
 ### Other agents
 
 Write the skill stub into your agent's skills directory, for example
-`mkdir -p <skills-dir>/lazy-wiki && lwiki skill --stub > <skills-dir>/lazy-wiki/SKILL.md`, or install the
-[`lazy-wiki` skill](../skills/lazy-wiki/) with a skill manager such as
-Skillshare. Keep the agent chat available for manual browser requests.
+`mkdir -p <skills-dir>/lazy-wiki && lwiki skill --stub > <skills-dir>/lazy-wiki/SKILL.md`.
+Keep the agent chat available for manual browser requests.
