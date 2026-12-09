@@ -77,7 +77,7 @@ def build_parser():
 
     command("page-format", print_page_format, "print the Markdown authoring rules")
     skill = command("skill", print_skill, "print the agent skill instructions")
-    skill.add_argument("host", nargs="?", choices=("claude", "codex", "cursor", "omp"), help="print host-specific notes")
+    skill.add_argument("host", nargs="?", choices=("claude", "codex", "omp"), help="print host-specific notes")
     skill.add_argument("--stub", action="store_true", help="print the SKILL.md stub to install in an agent's skills dir")
     command("codex-status", run_codex_status, "run the Codex status-line MCP provider")
     return parser

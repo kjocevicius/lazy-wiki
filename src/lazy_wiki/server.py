@@ -62,7 +62,7 @@ writer = None
 stream_stdin = False
 agent_name = ""
 adapter_name = ""
-AGENT_NAMES = {"pi": "Pi", "omp": "omp", "claude": "Claude Code", "codex": "Codex", "cursor": "Cursor", "opencode": "OpenCode"}
+AGENT_NAMES = {"pi": "Pi", "omp": "omp", "claude": "Claude Code", "codex": "Codex", "opencode": "OpenCode"}
 lock = threading.Lock()
 
 WEB = Path(__file__).with_name("web")
@@ -587,7 +587,7 @@ def serve(args):
     workspace = Path.cwd().resolve()
     LAUNCH_WORKSPACE = workspace
     host = args.host or next((host for env, host in (
-        ("CODEX_THREAD_ID", "codex"), ("CURSOR_AGENT", "cursor"), ("OMPCODE", "omp"),
+        ("CODEX_THREAD_ID", "codex"), ("OMPCODE", "omp"),
         ("CLAUDECODE", "claude"), ("OPENCODE", "opencode"),
     ) if os.environ.get(env)), "")
     if args.acp or args.acp_command is not None:

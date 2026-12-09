@@ -41,7 +41,6 @@ the agent with the checkout's `.venv/bin` on `PATH`.
 | omp | Add `extensions: [~/code/lazy-wiki]` to `~/.omp/agent/config.yml`. |
 | Claude Code | `claude --plugin-dir ~/code/lazy-wiki` |
 | Codex | Pass the checkout path to `codex plugin marketplace add`, then run `codex plugin add lazy-wiki@lazy-wiki`. |
-| Cursor | `agent --plugin-dir ~/code/lazy-wiki` |
 | OpenCode | Follow the [OpenCode installation steps](install.md#opencode). |
 
 ## Repository layout
@@ -56,16 +55,14 @@ the agent with the checkout's `.venv/bin` on `PATH`.
   `/lazy-wiki`) and OpenCode plugin.
 - [`.claude-plugin/`](../.claude-plugin/) and [`monitors/`](../monitors/) —
   Claude Code plugin and monitor. Codex shares the Claude marketplace catalog.
-- [`.codex-plugin/`](../.codex-plugin/) and [`.cursor-plugin/`](../.cursor-plugin/) —
-  Codex and Cursor plugin manifests.
+- [`.codex-plugin/`](../.codex-plugin/) — Codex plugin manifest.
 
 ## Plugin releases
 
-- Keep the Claude, Codex, and Cursor plugin manifest versions aligned for shared
+- Keep the Claude and Codex plugin manifest versions aligned for shared
   releases. Claude caches installs by version, so bump the version for updates.
-- Keep `"hooks": {}` in [Cursor's plugin manifest](../.cursor-plugin/plugin.json)
-  so Cursor doesn't load Claude's hooks. A root `plugin.json` would take precedence
-  over `.codex-plugin/` in Codex.
+- Don't add a root `plugin.json`: it would take precedence over
+  `.codex-plugin/` in Codex.
 
 ## PyPI releases
 
@@ -77,5 +74,5 @@ One-time setup: on PyPI, add a trusted publisher for repository
 `kjocevicius/lazy-wiki`, workflow `release.yml`, environment `pypi`. In GitHub,
 create the `pypi` environment.
 
-Bump the version in `pyproject.toml`, `package.json`, and the three plugin
+Bump the version in `pyproject.toml`, `package.json`, and the two plugin
 manifests together, run `uv lock`, then tag and push.

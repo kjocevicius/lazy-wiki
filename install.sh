@@ -4,23 +4,16 @@ set -eo pipefail
 
 repo=github.com/kjocevicius/lazy-wiki
 package=lazy-wiki
-agents=(pi omp claude codex cursor opencode)
+agents=(pi omp claude codex opencode)
 selected=()
 cli_only=false
 
 die() { printf 'lazy-wiki: %s\n' "$*" >&2; exit 1; }
 usage() {
   printf '%s\n' 'Usage: install.sh [--acp] [--cli-only | --agent NAME ...]' \
-    'Agents: pi, omp, claude, codex, cursor, opencode. Repeat --agent to select multiple.' \
+    'Agents: pi, omp, claude, codex, opencode. Repeat --agent to select multiple.' \
     'Without a selection flag, a terminal prompts for agents (default: all detected);' \
     'otherwise only the CLI is installed.'
-}
-agent_command() {
-  case "$1" in
-    cursor) printf '%s\n' agent ;;
-    pi|omp|claude|codex|opencode) printf '%s\n' "$1" ;;
-    *) return 1 ;;
-  esac
 }
 while (( $# )); do
   case "$1" in
@@ -38,7 +31,7 @@ if $cli_only; then
 elif [[ ${#selected[@]} -eq 0 ]] && ( : </dev/tty ) 2>/dev/null; then
   available=()
   for name in "${agents[@]}"; do
-    if command -v "$(agent_command "$name")" >/dev/null; then available+=("$name"); fi
+    if command -v "$name" >/dev/null; then available+=("$name"); fi
   done
   if [[ ${#available[@]} -gt 0 ]]; then
     printf 'Agent integrations to set up [%s]\n' "${available[*]}" >/dev/tty
@@ -49,8 +42,8 @@ elif [[ ${#selected[@]} -eq 0 ]] && ( : </dev/tty ) 2>/dev/null; then
   fi
 fi
 for name in "${selected[@]}"; do
-  executable=$(agent_command "$name") || die "Unknown agent: $name"
-  command -v "$executable" >/dev/null || die "Install $executable before selecting $name"
+  [[ " ${agents[*]} " == *" $name "* ]] || die "Unknown agent: $name"
+  command -v "$name" >/dev/null || die "Install $name before selecting it"
 done
 command -v uv >/dev/null || die 'Install uv first: https://docs.astral.sh/uv/getting-started/installation/'
 
@@ -91,11 +84,6 @@ install_agent() {
         printf 'Codex: using the existing marketplace at %s. Update that checkout separately.\n' "$market"
       fi
       codex plugin add lazy-wiki@lazy-wiki ;;
-    cursor)
-      listing=$(agent plugin marketplace list) || return
-      if [[ $listing == *lazy-wiki* ]]; then agent plugin marketplace update lazy-wiki || return
-      else agent plugin marketplace add "https://$repo" || return; fi
-      printf '%s\n' 'Cursor: open /plugin in an agent session and install lazy-wiki.' ;;
     opencode) install_opencode ;;
   esac
 }
