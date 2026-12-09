@@ -8,14 +8,27 @@ paste the displayed `[lazy-wiki] ...` request into that chat.
 ## Reopen without the original chat
 
 Use a standalone server with an Agent Client Protocol (ACP) adapter to generate
-pages without the original chat. [Install the CLI with `--acp`](install.md) and
-install an adapter from the table below. From the repository the wiki documents, run:
+pages without the original chat. Starting a topic from the browser isn’t available
+in 0.10.0; use the [agent-chat quickstart](../README.md#quickstart) to start a new
+topic on that release.
+
+Install the CLI with ACP support:
 
 ```bash
-lwiki serve --acp codex
+curl -fsSL https://raw.githubusercontent.com/kjocevicius/lazy-wiki/main/install.sh | bash -s -- --cli-only --acp
 ```
 
-Ask a question on the browser home to create a topic, or select a saved topic.
+Install an adapter from the table below. For Codex, make sure `codex-acp` is
+on your `PATH` and [sign in to Codex](https://developers.openai.com/codex/auth/).
+Then run this from the repository you want to explore:
+
+```bash
+lwiki serve --acp codex --acp-completion-only
+```
+
+In the browser, select a saved topic or enter a question on the home page and
+click **Ask** to create a topic. Open an unwritten **Dig deeper** link to generate
+the next page.
 To reopen a saved topic directly, add `--topic my-topic`. If the server stops
 before saving the first page, reopen that topic with ACP to resume the question.
 Run `lwiki serve` without an ACP adapter to browse saved topics without generating
@@ -26,15 +39,15 @@ new ones from the home. Use `lwiki status` to check a running server.
 | `pi` | [`pi-acp`](https://zed.dev/acp/agent/pi) |
 | `omp` | [`omp acp`](https://upd.dev/can1357/oh-my-pi/src/branch/main/docs/cli-reference.md) |
 | `claude` | [`claude-agent-acp`](https://github.com/agentclientprotocol/claude-agent-acp) |
-| `codex` | [`codex-acp`](https://github.com/agentclientprotocol/codex-acp) |
+| `codex` | [`codex-acp`](https://github.com/agentclientprotocol/codex-acp#installation) |
 | `opencode` | `opencode acp` |
 
 Use `--acp-command 'command args'` to override the adapter command and `--root`
 to open a wiki stored at a custom path.
 
-Open an unwritten link to start generation. Follow-ups within the same checkout
-share a standalone ACP conversation while the server runs. The viewer streams
-drafts, saves pages after successful turns, and lets you retry failed turns.
+Follow-ups within the same checkout share a standalone ACP conversation while
+the server runs. The viewer streams drafts, saves pages after successful turns,
+and lets you retry failed turns.
 If the adapter cannot stream Markdown,
 use `--acp-completion-only` to show the page once it's saved. If the agent asks
 for tool access, you can allow it once or deny it in the viewer.

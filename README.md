@@ -13,33 +13,17 @@ Recorded with Codex ACP on a sample repository. Waits are shortened.
 ## Quickstart
 
 Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/getting-started/installation/).
-Use your current lazy-wiki checkout and branch if you already have one. Otherwise, clone it:
 
-```bash
-git clone https://github.com/kjocevicius/lazy-wiki.git
-cd lazy-wiki
-```
-
-1. From the lazy-wiki checkout, install the CLI with ACP support:
+1. Run the interactive installer in a terminal and pick the agent you’ll use:
 
    ```bash
-   uv tool install '.[acp]'
+   curl -fsSL https://raw.githubusercontent.com/kjocevicius/lazy-wiki/main/install.sh | bash
    ```
 
-2. Install the [Codex ACP adapter](https://github.com/agentclientprotocol/codex-acp#installation) so `codex-acp` is on your `PATH`, and [sign in to Codex](https://developers.openai.com/codex/auth/).
-3. From the checkout you want to explore, run:
-
-   ```bash
-   lwiki serve --acp codex --acp-completion-only
-   ```
-
-   Completion-only mode shows each page once the agent has saved it.
-
-4. In the browser, enter a question and click **Ask**. Open an unwritten **Dig deeper** link to generate the next page.
-
-## Use from an agent chat
-
-Run `lwiki setup <host>` with a host from this table, then start a new agent session in the checkout you want to explore:
+   If `lwiki` is already installed, you can add an integration with `lwiki setup <host>` using a host from the table below.
+2. Start a new agent chat in the repository you want to explore.
+3. Use your agent’s invocation below to ask a question, such as “How does this project load its configuration?”
+4. In the wiki viewer, open an unwritten **Dig deeper** link to generate the next page.
 
 | Host | In the agent chat |
 | --- | --- |
@@ -50,6 +34,8 @@ Run `lwiki setup <host>` with a host from this table, then start a new agent ses
 | `opencode` | Say “Use the lazy-wiki skill” followed by your question. |
 
 If the viewer asks for a manual handoff, paste the displayed `[lazy-wiki] ...` request into the same chat.
+
+To browse or generate pages without an agent chat, see [standalone browser use](https://github.com/kjocevicius/lazy-wiki/blob/main/docs/usage.md#reopen-without-the-original-chat).
 
 ## Docs
 
