@@ -18,7 +18,6 @@ COMMANDS = {
     "omp": ("omp", "acp"),
     "claude": ("claude-agent-acp",),
     "codex": ("codex-acp",),
-    "cursor": ("agent", "acp"),
     "opencode": ("opencode", "acp"),
 }
 TIMEOUT = 300
@@ -161,9 +160,7 @@ class Writer:
             conn, process = await stack.enter_async_context(self.spawn(
                 client, *self.command, cwd=workspace, env=env, transport_kwargs={"stderr": None},
                 use_unstable_protocol=True))
-            initialized = await conn.initialize(protocol_version=self.protocol_version)
-            if any(method.id == "cursor_login" for method in initialized.auth_methods or ()):
-                await conn.authenticate(method_id="cursor_login")
+            await conn.initialize(protocol_version=self.protocol_version)
             client.session_id = (await conn.new_session(cwd=str(workspace), mcp_servers=[])).session_id
             self.sessions[workspace] = stack.pop_all(), conn, client, process
         return conn, client

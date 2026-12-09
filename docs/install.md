@@ -33,8 +33,8 @@ Use `lazy-wiki[acp]` to include ACP. Requires Python 3.12 or later.
 ## Agent setup
 
 These are the installer's agent steps, for manual setup. The pi, omp, Claude
-Code, Codex, and Cursor plugins ship a skill stub that loads its instructions
-from `lwiki` (install it first), so updating the CLI updates the instructions.
+Code, and Codex plugins ship a skill stub that loads its instructions from
+`lwiki` (install it first), so updating the CLI updates the instructions.
 
 ### pi
 
@@ -81,15 +81,6 @@ To update, run `codex plugin marketplace upgrade lazy-wiki`, then
 The replacement footer shows the model, context usage, and a clickable
 `wiki ● <URL>` while a server runs in the current workspace. Select the built-in
 provider in `/statusline` to restore the standard footer. This setting is CLI-only.
-
-### Cursor
-
-```bash
-agent plugin marketplace add https://github.com/kjocevicius/lazy-wiki
-```
-
-In an `agent` session, use `/plugin` to install `lazy-wiki`. Then invoke
-`/lazy-wiki`. There is no monitor; copy browser requests into the same chat.
 
 ### OpenCode
 

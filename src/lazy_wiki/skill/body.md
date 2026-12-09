@@ -26,7 +26,7 @@ Write page text only to the draft, in one write call. Never echo or summarize it
 
 Standalone launch (with the optional ACP extra installed): `lwiki serve --acp <agent> --topic <topic>`.
 
-Tool `lazy_wiki_start` available (pi/omp extension or OpenCode plugin): call it with the topic; original-chat follow-ups arrive as `LAZYWIKI <request>`. Claude Code: run `lwiki skill claude`. Cursor: run `lwiki skill cursor`. omp without the extension: run `lwiki skill omp`.
+Tool `lazy_wiki_start` available (pi/omp extension or OpenCode plugin): call it with the topic; original-chat follow-ups arrive as `LAZYWIKI <request>`. Claude Code: run `lwiki skill claude`. omp without the extension: run `lwiki skill omp`.
 
 **Codex:** Run `lwiki skill codex` before starting the server. Use a persistent foreground execution session and check the URL separately. Do not use the background fallback below.
 

@@ -23,7 +23,7 @@ from lazy_wiki.pages import link_selection, publish
 DEPTH = "\n## Details\n1. Evidence.\n\n## Dig deeper\n1. [Why?](stub)\n2. [How?](stub)\n"
 
 CLI = [sys.executable, "-m", "lazy_wiki"]
-ENV = {k: v for k, v in os.environ.items() if k not in ("OMPCODE", "HC_TERMINAL_ID", "CODEX_THREAD_ID", "CURSOR_AGENT", "CLAUDECODE", "OPENCODE")}
+ENV = {k: v for k, v in os.environ.items() if k not in ("OMPCODE", "HC_TERMINAL_ID", "CODEX_THREAD_ID", "CLAUDECODE", "OPENCODE")}
 
 
 def get(url):

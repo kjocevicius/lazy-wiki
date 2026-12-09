@@ -24,7 +24,6 @@ adapter, run `lwiki serve`. Use `lwiki status` to check a running server.
 | `omp` | [`omp acp`](https://upd.dev/can1357/oh-my-pi/src/branch/main/docs/cli-reference.md) |
 | `claude` | [`claude-agent-acp`](https://github.com/agentclientprotocol/claude-agent-acp) |
 | `codex` | [`codex-acp`](https://github.com/agentclientprotocol/codex-acp) |
-| `cursor` | [`agent acp`](https://cursor.com/docs/cli/using) |
 | `opencode` | `opencode acp` |
 
 Use `--acp-command 'command args'` to override the adapter command and `--root`
