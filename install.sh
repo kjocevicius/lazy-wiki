@@ -12,7 +12,8 @@ die() { printf 'lazy-wiki: %s\n' "$*" >&2; exit 1; }
 usage() {
   printf '%s\n' 'Usage: install.sh [--acp] [--cli-only | --agent NAME ...]' \
     'Agents: pi, omp, claude, codex, cursor, opencode. Repeat --agent to select multiple.' \
-    'Without a selection flag, prompt on a terminal; otherwise install the CLI only.'
+    'Without a selection flag, a terminal prompts for agents (default: all detected);' \
+    'otherwise only the CLI is installed.'
 }
 agent_command() {
   case "$1" in
@@ -40,9 +41,11 @@ elif [[ ${#selected[@]} -eq 0 ]] && ( : </dev/tty ) 2>/dev/null; then
     if command -v "$(agent_command "$name")" >/dev/null; then available+=("$name"); fi
   done
   if [[ ${#available[@]} -gt 0 ]]; then
-    printf 'Available agent integrations: %s\n' "${available[*]}" >/dev/tty
-    printf 'Enter names separated by spaces, or press Enter for CLI only: ' >/dev/tty
+    printf 'Agent integrations to set up [%s]\n' "${available[*]}" >/dev/tty
+    printf 'Press Enter for all, type names to choose, or "none" for the CLI only: ' >/dev/tty
     read -r -a selected </dev/tty || die 'Installation cancelled'
+    if [[ ${#selected[@]} -eq 0 ]]; then selected=("${available[@]}")
+    elif [[ ${selected[*]} == none ]]; then selected=(); fi
   fi
 fi
 for name in "${selected[@]}"; do

@@ -8,9 +8,10 @@ On macOS or Linux, with [uv](https://docs.astral.sh/uv/getting-started/installat
 curl -fsSL https://raw.githubusercontent.com/kjocevicius/lazy-wiki/main/install.sh | bash
 ```
 
-The installer installs the `lwiki` CLI from PyPI and asks which detected agents
-to set up; press Enter for the CLI only. Rerun it to update. To skip the prompt,
-pass flags after `bash -s --`:
+The installer installs the `lwiki` CLI from PyPI, then asks which detected
+agents to set up: press Enter for all of them, type names to choose, or type
+`none` for the CLI only. Rerun it to update. To skip the prompt, pass flags
+after `bash -s --`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/kjocevicius/lazy-wiki/main/install.sh | bash -s -- --agent codex --agent opencode
