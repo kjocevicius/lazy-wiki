@@ -285,16 +285,22 @@ def doc(title, body, refresh=False, markdown=False, mtime=None, page=None, warni
     meta = ('<noscript><meta http-equiv="refresh" content="3"></noscript>'
             '<script>setInterval(async () => { const r = await fetch(location.pathname + "?ready").catch(() => null); if (r?.ok && await r.text() === "ready") location.reload(); }, 3000);</script>' if refresh else "")
     extra = banner = breadcrumbs = ""
+    info = store_info(store_key)
+    if search is None:
+        search = (page.parent.name, "topic") if page else ("", "repo")
+    topic = page.parent if page else None
+    if topic is None and info and search[0]:
+        topic = info[0] / search[0]
     if page or topics:
         trail = '<a href="/">Topics</a>'
-        if page:
-            topic = page.parent
-            topic_title_text = topic_title(topic) or topic.name
-            url = topic_url(store_key, topic.name)
+        if topic is not None:
             index = checked_page(topic.parent, topic.name, "index")
-            if page.name != "index.md" and not (index and index.is_file()):
-                url += first_saved_page(topic)
-            trail += f' <span aria-hidden="true">/</span> <a id="current-topic" href="{html.escape(url)}">{html.escape(topic_title_text)}</a>'
+            has_index = (page and page.name == "index.md") or (index and index.is_file())
+            first = "" if has_index else first_saved_page(topic)
+            if page or has_index or first:
+                url = topic_url(store_key, topic.name) + first
+                label = topic_title(topic) or topic.name
+                trail += f' <span aria-hidden="true">/</span> <a id="current-topic" href="{html.escape(url)}">{html.escape(label)}</a>'
         breadcrumbs = f'<div id="breadcrumbs" role="navigation" aria-label="Wiki">{trail}</div>'
     if editable:
         lw = json.dumps({"token": TOKEN, "topic": page.parent.name, "page": page.stem, "store": store_key})
@@ -302,10 +308,7 @@ def doc(title, body, refresh=False, markdown=False, mtime=None, page=None, warni
     if warnings:
         w = html.escape("; ".join(warnings))
         banner = f'<div id="lint">Page format: {w} <button class="fix" data-text="{w}">Fix</button></div>'
-    info = store_info(store_key)
     context = active_context(info[1]) if info else None
-    if search is None:
-        search = (page.parent.name, "topic") if page else ("", "repo")
     context_label = f'<span id="context-root">Context root <code>{html.escape(str(context) if context else "Unavailable")}</code></span>'
     return (f'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">{meta}<title>{html.escape(title)}</title>{STYLE}'
             f'<header id="bar">{breadcrumbs}{context_label}{connection_indicator()}'

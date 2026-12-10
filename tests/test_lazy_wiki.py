@@ -379,7 +379,8 @@ for line in sys.stdin:
         self.assertIn("Use foo_bar_baz", get(self.url + "_search?q=unique+needle")[1])
 
     def test_search_scopes(self):
-        self.start()
+        home = self.enterContext(tempfile.TemporaryDirectory())
+        self.start(env={**ENV, "HOME": home})
         (self.root / "t" / "a.md").write_text("# In t\nneedle\n")
         (self.root / "u").mkdir()
         (self.root / "u" / "b.md").write_text("# In u\nneedle\n")
@@ -390,9 +391,16 @@ for line in sys.stdin:
         self.assertIn("In t", topic)
         self.assertNotIn("In u", topic)
         self.assertIn('<option value="topic" selected>', topic)  # the next search keeps the scope
+        self.assertIn('<a id="current-topic" href="/t/">T</a>', topic)
         repo = get(self.url + "_search?q=needle&scope=repo")[1]
         self.assertIn("In t", repo)
         self.assertIn("In u", repo)
+        self.assertNotIn('id="current-topic"', repo)
+        for scope in ("repo", "all"):
+            result = get(self.url + f"_search?q=needle&scope={scope}&topic=u")[1]
+            self.assertIn('<a id="current-topic" href="/u/b.md">u</a>', result)
+        missing = get(self.url + "_search?q=needle&scope=topic&topic=missing")[1]
+        self.assertNotIn('id="current-topic"', missing)
         self.assertEqual(get(self.url + "_search?q=needle&scope=topic&topic=../u")[0], 400)
         self.assertIn("Enter a search term.", get(self.url + "_search?q=++")[1])
         self.assertEqual(get(self.url + "_search?q=needle&store=nope")[0], 400)
@@ -551,10 +559,11 @@ for line in sys.stdin:
                     self.assertEqual(get(url + zebra + "gone.md")[0], 404)
                     self.assertEqual(get(url + "_worktrees/-elsewhere-repo/notes/")[0], 404)
                     self.assertEqual(get(url + f"_wikis/{store.name}/shared/")[0], 404)
-                    scoped = get(url + "_search?q=zebra&scope=repo&store=-elsewhere-repo")[1]
+                    scoped = get(url + "_search?q=zebra&scope=repo&store=-elsewhere-repo&topic=notes")[1]
                     self.assertIn("Elsewhere index", scoped)
                     self.assertNotIn("Worktree child", get(url + "_search?q=child&scope=repo&store=-elsewhere-repo")[1])
                     self.assertIn('name="store" value="-elsewhere-repo"', scoped)
+                    self.assertIn(f'<a id="current-topic" href="/{zebra}">Elsewhere index</a>', scoped)
                     (other / "metadata.json").write_text(json.dumps({"context-roots": "invalid"}))
                     found = get(url + "_search?q=zebra&scope=all")[1]
                     self.assertIn("<small>notes (-elsewhere-repo)</small>", found)
