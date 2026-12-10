@@ -81,6 +81,21 @@ class LazyWiki(unittest.TestCase):
             self.assertNotEqual(cli("resolve", f"generate {topic / 'unlinked.md'}", check=False).returncode, 0)
             self.assertEqual(json.loads(cli("list").stdout), [{"topic": "topic", "title": "A topic"}])
 
+    def test_cli_searches_saved_pages_by_scope(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            for topic, title in (("t", "In t"), ("u", "In u")):
+                (root / topic).mkdir()
+                (root / topic / "index.md").write_text(f"# {title}\n\nA needle here.\n")
+            def search(*args, check=True):
+                result = subprocess.run([*CLI, "--root", folder, "search", "needle", *args], cwd=root,
+                                        capture_output=True, text=True, check=check)
+                return json.loads(result.stdout) if check else result
+            self.assertEqual({r["title"] for r in search()["results"]}, {"In t", "In u"})
+            self.assertEqual(search("--topic", "t")["results"], [{
+                "path": str(root / "t" / "index.md"), "topic": "t", "title": "In t", "snippet": "A needle here."}])
+            self.assertIn("Invalid topic", search("--topic", "../u", check=False).stderr)
+
     def test_cli_publishes_new_and_edited_drafts(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder).resolve()
@@ -344,15 +359,16 @@ for line in sys.stdin:
 
     def test_search_saved_pages(self):
         self.start()
-        (self.root / "t" / "a.md").write_text("# Findable **title**\nA unique **needle** here.\n`LAZY_WIKI_ROOT`\n")
+        (self.root / "t" / "a.md").write_text("# Findable **title**\n\nA unique **needle** here.\n`LAZY_WIKI_ROOT`\n")
         (self.root / "t" / "_notes.md").write_text("# Private notes\nneedle\n")
         code, body = get(self.url + "_search?q=needle")
         self.assertEqual(code, 200)
         self.assertIn("Findable title", body)
         self.assertIn('/t/a.md', body)
+        self.assertIn('<p class="snippet">A unique needle here. LAZY_WIKI_ROOT</p>', body)
         self.assertNotIn("Private notes", body)
         self.assertNotIn("_notes.md", body)
-        self.assertIn("Findable title", get(self.url + "_search?q=unique+needle")[1])
+        self.assertIn("Findable title", get(self.url + "_search?q=needle+unique")[1])
         self.assertIn("Findable title", get(self.url + "_search?q=LAZY_WIKI_ROOT")[1])
 
     def test_search_preserves_code_identifiers_and_matches_soft_line_breaks(self):
@@ -360,6 +376,38 @@ for line in sys.stdin:
         (self.root / "t" / "a.md").write_text("# Use `foo_bar_baz`\nA unique\n**needle** here.\n")
         self.assertIn("Use foo_bar_baz", get(self.url + "_search?q=foo_bar_baz")[1])
         self.assertIn("Use foo_bar_baz", get(self.url + "_search?q=unique+needle")[1])
+
+    def test_search_scopes(self):
+        self.start()
+        (self.root / "t" / "a.md").write_text("# In t\nneedle\n")
+        (self.root / "u").mkdir()
+        (self.root / "u" / "b.md").write_text("# In u\nneedle\n")
+        page = get(self.url + "t/a.md")[1]
+        self.assertIn('<option value="topic" selected>', page)
+        self.assertIn('<input type="hidden" name="topic" value="t">', page)
+        topic = get(self.url + "_search?q=needle&scope=topic&topic=t")[1]
+        self.assertIn("In t", topic)
+        self.assertNotIn("In u", topic)
+        self.assertIn('<option value="topic" selected>', topic)  # the next search keeps the scope
+        repo = get(self.url + "_search?q=needle&scope=repo")[1]
+        self.assertIn("In t", repo)
+        self.assertIn("In u", repo)
+        self.assertEqual(get(self.url + "_search?q=needle&scope=topic&topic=../u")[0], 400)
+        self.assertEqual(get(self.url + "_search?q=needle&store=nope")[0], 400)
+
+    def test_search_ranks_semantic_hits_and_centers_snippets(self):
+        from lazy_wiki import search
+        long = "filler " * 60 + "the needle sits here " + "tail " * 60
+        self.assertIn("the needle sits here", search.snippet("needle", long))
+        self.assertLessEqual(len(search.snippet("needle", long)), search.SNIPPET + 2)
+        pages = [("exact", "# Exact\n\nneedle\n", "exact"), ("close", "# Close\n\nsynonym\n", "close"),
+                 ("far", "# Far\n\nunrelated\n", "far")]
+        with patch.object(search, "semantic_scores", lambda query, texts: [0.5, 0.9, 0.1]):
+            results, semantic = search.rank("needle", pages)
+        self.assertTrue(semantic)
+        self.assertEqual([item for item, _, _ in results], ["exact", "close", "far"])
+        with patch.object(search, "semantic_scores", lambda query, texts: None):
+            self.assertEqual(search.rank("needle", pages), ([("exact", "Exact", "needle")], False))
 
     def test_stop(self):
         p = self.start()
@@ -449,6 +497,8 @@ for line in sys.stdin:
                     route = f"_worktrees/{store.name}/shared/"
                     self.assertIn(f'<a href="/{route}">Worktree index</a>', get(url)[1])
                     self.assertIn("# Main index", get(url + "shared/")[1])
+                    self.assertNotIn("Worktree child", get(url + "_search?q=child&scope=repo")[1])
+                    self.assertIn(f'href="/{route}child.md"', get(url + "_search?q=child&scope=all")[1])
                     self.assertIn("# Worktree index", get(url + route)[1])
                     self.assertIn(f"Context root <code>{worktree}</code>", get(url + route)[1])
                     child = get(url + route + "child.md")[1]

@@ -12,10 +12,10 @@ pages without the original chat. Starting a topic from the browser isn’t avail
 in 0.10.0; use the [agent-chat quickstart](../README.md#quickstart) to start a new
 topic on that release.
 
-Install the CLI with ACP support:
+Install the CLI (the installer includes ACP support):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/kjocevicius/lazy-wiki/main/install.sh | bash -s -- --cli-only --acp
+curl -fsSL https://raw.githubusercontent.com/kjocevicius/lazy-wiki/main/install.sh | bash -s -- --cli-only
 ```
 
 Install an adapter from the table below. For Codex, make sure `codex-acp` is

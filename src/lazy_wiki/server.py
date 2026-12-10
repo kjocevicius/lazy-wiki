@@ -10,7 +10,6 @@ import secrets
 import shlex
 import shutil
 import signal
-import stat
 import subprocess
 import sys
 import threading
@@ -37,6 +36,7 @@ from .pages import (
     topic_dirs,
     topic_title,
 )
+from .search import collect, rank
 from .wiki_request import PageRequest
 from .wiki_roots import (
     active_context,
@@ -249,8 +249,19 @@ def waiting_heading(request):
     return f'<h1 class="pending-question">{html.escape(question or "Generating page")}</h1>'
 
 
+def search_form(store_key, topic, scope):
+    options = [("topic", "This topic")] if topic else []
+    options += [("repo", "This repo"), ("all", "All wikis")]
+    choices = "".join(f'<option value="{value}"{" selected" if value == scope else ""}>{label}</option>' for value, label in options)
+    hidden = "".join(f'<input type="hidden" name="{name}" value="{html.escape(value, quote=True)}">'
+                     for name, value in (("store", store_key), ("topic", topic)) if value)
+    return (f'<form id="search" action="/_search"><label for="search-q">Search saved pages</label> '
+            f'<input id="search-q" name="q" type="search" required> '
+            f'<select name="scope" aria-label="Search scope">{choices}</select>{hidden} <button>Search</button></form>')
+
+
 def doc(title, body, refresh=False, markdown=False, mtime=None, page=None, warnings=(), nav="", topics=False,
-        store_key="", stubs=None, content=None, editable=False, copy_path=False):
+        store_key="", stubs=None, content=None, editable=False, copy_path=False, search=None):
     meta = ('<noscript><meta http-equiv="refresh" content="3"></noscript>'
             '<script>setInterval(async () => { const r = await fetch(location.pathname + "?ready").catch(() => null); if (r?.ok && await r.text() === "ready") location.reload(); }, 3000);</script>' if refresh else "")
     extra = banner = breadcrumbs = ""
@@ -277,7 +288,7 @@ def doc(title, body, refresh=False, markdown=False, mtime=None, page=None, warni
     return (f'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">{meta}<title>{html.escape(title)}</title>{STYLE}'
             f'<header id="bar">{breadcrumbs}{context_label}{connection_indicator()}'
             f'<details id="tools"><summary>Tools</summary><div>{COPY.format(label="Copy path", text=html.escape(str(page))) if copy_path else ""}{STOP}</div></details></header>{COPY_SCRIPT}'
-            f'<form id="search" action="/_search"><label for="search-q">Search saved pages</label> <input id="search-q" name="q" type="search" required> <button>Search</button></form><script>{SEARCH}</script>{banner}'
+            f'{search_form(*(search or (store_key, page.parent.name if page else "", "topic" if page else "repo")))}<script>{SEARCH}</script>{banner}'
             f'{content if content is not None else f'<pre id="md" data-stubs="{html.escape(json.dumps(stubs or {}), quote=True)}">{body}</pre>'}{f'<pre id="nav">{nav}</pre>' if nav else ""}{RENDER if markdown else ""}{LIVE.replace('__MTIME__', mtime) if mtime else ""}{HANDOFF}{extra}')
 
 
@@ -424,7 +435,9 @@ class Handler(BaseHTTPRequestHandler):
         if raw == "/_marked.js":
             return self.reply(200, MARKED, [("Cache-Control", "max-age=86400")], ctype="text/javascript; charset=utf-8")
         if raw == "/_search":
-            return self.search(parse_qs(query).get("q", [""])[0].strip()[:200])
+            params = {k: v[0] for k, v in parse_qs(query).items()}
+            return self.search(params.get("q", "").strip()[:200], params.get("scope", "repo"),
+                               params.get("store", ""), params.get("topic", ""))
         parts = [p for p in raw.split("/") if p]
         if not parts:
             return self.get_topics(query)
@@ -469,53 +482,27 @@ class Handler(BaseHTTPRequestHandler):
                                        page=path, store_key=store_key))
         self.get_stub(request, store_key)
 
-    def search(self, query):
-        results, incomplete = [], False
-        def visible(text):
-            text = re.sub(r"!?\[([^]]+)\]\([^)]+\)", r"\1", text)
-            text = re.sub(r"(?m)^\s*#{1,6}\s+", "", text)
-            text = re.sub(r"(?<!\w)(\*\*|__|\*|_)(\S(?:.*?\S)?)\1(?!\w)", r"\2", text)
-            return text.replace("`", "")
-
-        def normalized(text):
-            return " ".join(text.casefold().split())
-
-        if query:
-            for key, store in [("", ROOT), *((key, info[0]) for key, info in RELATED.items())]:
-                try:
-                    topics = sorted(store.iterdir())
-                except OSError:
-                    incomplete = True
-                    continue
-                for topic in topics:
-                    try:
-                        if not stat.S_ISDIR(topic.lstat().st_mode) or not NAME.fullmatch(topic.name):
-                            continue
-                        paths = sorted(topic.iterdir())
-                        for path in paths:
-                            if path.suffix != ".md" or not NAME.fullmatch(path.stem):
-                                continue
-                            try:
-                                if not stat.S_ISREG(path.lstat().st_mode):
-                                    continue
-                                raw = path.read_text(errors="replace")
-                            except OSError:
-                                incomplete = True
-                                continue
-                            text = visible(raw)
-                            if normalized(query) not in normalized(text) and normalized(query) not in normalized(raw):
-                                continue
-                            title = text.partition("\n")[0].strip() or path.stem
-                            href = topic_url(key, topic.name) + path.name
-                            results.append(f'<li><a href="{html.escape(href, quote=True)}">{html.escape(title)}</a> '
-                                           f'<small>{html.escape(topic.name)}{f" ({html.escape(key)})" if key else ""}</small></li>')
-                    except OSError:
-                        incomplete = True
+    def search(self, query, scope, store_key, topic):
+        if scope not in ("topic", "repo", "all") or (store_key and store_key not in RELATED) or \
+                (topic and not NAME.fullmatch(topic)) or (scope == "topic" and not topic):
+            return self.reply(400, doc("Search", "Unknown search scope.", topics=True))
+        stores = [("", ROOT), *((key, info[0]) for key, info in RELATED.items())] if scope == "all" else \
+            [(store_key, store_info(store_key)[0])]
+        pages, incomplete = collect(stores, topic if scope == "topic" else None) if query else ([], False)
+        results, semantic = rank(query, pages) if pages else ([], True)
+        items = "".join(
+            f'<li><a href="{html.escape(topic_url(key, name) + path.name, quote=True)}">{html.escape(title)}</a> '
+            f'<small>{html.escape(name)}{f" ({html.escape(key)})" if key else ""}</small>'
+            f'<p class="snippet">{html.escape(text)}</p></li>'
+            for (key, name, path), title, text in results)
         message = f"Results for {query}" if query else "Enter a search term."
-        content = f'<h1>{html.escape(message)}</h1>' + (f'<ul>{"".join(results)}</ul>' if results else '<p>No saved pages found.</p>' if query else '')
+        content = f'<h1>{html.escape(message)}</h1>' + (f'<ul id="search-results">{items}</ul>' if items else '<p>No saved pages found.</p>' if query else '')
+        if not semantic:
+            content += "<p><small>Matching words only. Install <code>lazy-wiki[search]</code> for semantic search.</small></p>"
         if incomplete:
             content += "<p>Some pages could not be searched; results may be incomplete.</p>"
-        self.reply(200, doc("Search", "", content=content, topics=True), [("Cache-Control", "no-store")])
+        self.reply(200, doc("Search", "", content=content, topics=True, search=(store_key, topic, scope)),
+                   [("Cache-Control", "no-store")])
 
     def stub_request(self, path):
         if path.resolve() != path or not path.parent.is_dir():
@@ -706,7 +693,7 @@ def open_writer(args):
     try:
         return Writer(command, args.acp_completion_only), args.acp or args.host or Path(command[0]).name
     except ImportError as error:
-        raise ValueError("ACP SDK unavailable; rerun the lazy-wiki installer with --acp or install lazy-wiki[acp]") from error
+        raise ValueError("ACP SDK unavailable; rerun the lazy-wiki installer without --minimal or install lazy-wiki[acp]") from error
 
 
 def serve(args):
