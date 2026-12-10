@@ -487,6 +487,10 @@ for line in sys.stdin:
             local = storage / re.sub(r"[^A-Za-z0-9-]", "-", str(main)) / "shared"
             local.mkdir(parents=True)
             (local / "index.md").write_text("# Main index\n")
+            other = storage / "-elsewhere-repo"
+            (other / "notes").mkdir(parents=True)
+            (other / "metadata.json").write_text(json.dumps({"context-roots": [str(base / "elsewhere repo")]}))
+            (other / "notes" / "index.md").write_text("# Elsewhere index\n\nA unique zebra fact.\n[Gone](gone.md)\n")
             env = {**ENV, "HOME": str(storage.parent)}
             for key in ("LAZY_WIKI_ROOT", "XDG_CONFIG_HOME"):
                 env.pop(key, None)
@@ -499,6 +503,19 @@ for line in sys.stdin:
                     self.assertIn("# Main index", get(url + "shared/")[1])
                     self.assertNotIn("Worktree child", get(url + "_search?q=child&scope=repo")[1])
                     self.assertIn(f'href="/{route}child.md"', get(url + "_search?q=child&scope=all")[1])
+                    zebra = "_wikis/-elsewhere-repo/notes/"
+                    self.assertNotIn("Elsewhere index", get(url + "_search?q=zebra&scope=repo")[1])
+                    found = get(url + "_search?q=zebra&scope=all")[1]
+                    self.assertIn(f'href="/{zebra}index.md"', found)
+                    self.assertIn("<small>notes (elsewhere repo)</small>", found)
+                    other_page = get(url + zebra)[1]
+                    self.assertIn("# Elsewhere index", other_page)
+                    self.assertNotIn('"token":', other_page)  # read-only: no ask box or edits
+                    self.assertEqual(get(url + zebra + "gone.md")[0], 404)
+                    self.assertEqual(get(url + "_worktrees/-elsewhere-repo/notes/")[0], 404)
+                    self.assertEqual(get(url + f"_wikis/{store.name}/shared/")[0], 404)
+                    cli = json.loads(subprocess.check_output([*CLI, "search", "zebra", "--all"], cwd=main, env=env, text=True))
+                    self.assertEqual(cli["results"][0]["path"], str(other / "notes" / "index.md"))
                     self.assertIn("# Worktree index", get(url + route)[1])
                     self.assertIn(f"Context root <code>{worktree}</code>", get(url + route)[1])
                     child = get(url + route + "child.md")[1]

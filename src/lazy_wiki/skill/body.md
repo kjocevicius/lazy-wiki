@@ -14,7 +14,7 @@ Run the commands below from the repository root. Page commands return JSON and s
 
 **Resume:** Run `lwiki resume <topic>`. Read its notes and flag any `possibly_stale` pages whose cited changes matter. Start the server (§3). An old server keeps sending requests to its originating session; use the reported server or `previous` entry to find it, and ask before stopping it.
 
-**Find:** To check what saved pages already say, run `lwiki search "<question>"`. It searches this repo's wiki; add `--topic <topic>` to narrow or `--all` to include worktree wikis. Each result has `path`, `topic`, `title`, and `snippet`.
+**Find:** To check what saved pages already say, run `lwiki search "<question>"`. It searches this repo's wiki; add `--topic <topic>` to narrow or `--all` to search every wiki on this machine. Each result has `path`, `topic`, `title`, and `snippet`.
 
 ## 2. Page format
 

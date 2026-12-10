@@ -30,6 +30,7 @@ from .wiki_roots import (
     prepare_store,
     related_stores,
     storage_root,
+    wiki_stores,
     workspace_commit,
 )
 from .wiki_status import server_status, source_drift
@@ -177,8 +178,7 @@ def resume(root, workspace, args):
 def search(root, workspace, args):
     stores = [("", root)]
     if args.all:
-        related = related_stores(root, workspace, default_root(workspace).parent.resolve(), write=False)
-        stores += [(key, store) for key, (store, _) in related.items()]
+        stores += [(key, store) for key, store in wiki_stores(default_root(workspace).parent.resolve()) if store != root]
     pages, incomplete = collect(stores, args.topic)
     results, semantic = rank(args.query, pages) if pages else ([], True)
     return {"semantic": semantic, "incomplete": incomplete,

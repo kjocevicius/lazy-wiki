@@ -43,8 +43,11 @@ from .wiki_roots import (
     can_generate,
     default_root,
     prepare_store,
+    recorded_roots,
     related_stores,
     storage_root,
+    wiki_store,
+    wiki_stores,
 )
 from .wiki_status import read_pidfile
 
@@ -54,6 +57,7 @@ QUESTION_FILE = "_question"
 
 ROOT = Path()
 RELATED = {}
+WIKIS = Path()  # every store lives here (~/.lazy-wiki); stores other than ROOT and RELATED are read-only
 CONTEXT_ROOTS = ()
 LAUNCH_WORKSPACE = Path()
 URL = ""
@@ -213,15 +217,30 @@ def connection_indicator():
 
 
 def store_info(key):
-    return RELATED.get(key) if key else (ROOT, CONTEXT_ROOTS)
+    """(store, context roots) for a URL store key: "" is ROOT, then worktree wikis, then any other local wiki."""
+    if not key:
+        return ROOT, CONTEXT_ROOTS
+    if key in RELATED:
+        return RELATED[key]
+    store = wiki_store(WIKIS, key)
+    return (store, recorded_roots(store)) if store and store != ROOT else None
 
 
 def store_writable(key, roots):
+    if key and key not in RELATED:  # other repos' wikis: browse and search only
+        return False
     return can_generate(roots, LAUNCH_WORKSPACE, related=bool(key), acp=writer is not None)
 
 
 def topic_url(key, topic):
-    return f"/_worktrees/{key}/{topic}/" if key else f"/{topic}/"
+    if not key:
+        return f"/{topic}/"
+    return f"/{'_worktrees' if key in RELATED else '_wikis'}/{key}/{topic}/"
+
+
+def wiki_label(key):
+    roots = store_info(key)[1]
+    return roots[0].name if roots else key
 
 
 def topic_question(topic):
@@ -442,8 +461,8 @@ class Handler(BaseHTTPRequestHandler):
         if not parts:
             return self.get_topics(query)
         store_key = ""
-        if parts[0] == "_worktrees":
-            if len(parts) < 3 or parts[1] not in RELATED:
+        if parts[0] in ("_worktrees", "_wikis"):
+            if len(parts) < 3 or (parts[0] == "_worktrees") != (parts[1] in RELATED) or store_info(parts[1]) is None:
                 return self.not_found()
             store_key, parts = parts[1], parts[2:]
         topic, page = parts[0], (parts[1] if len(parts) > 1 else "index").removesuffix(".md")
@@ -483,16 +502,16 @@ class Handler(BaseHTTPRequestHandler):
         self.get_stub(request, store_key)
 
     def search(self, query, scope, store_key, topic):
-        if scope not in ("topic", "repo", "all") or (store_key and store_key not in RELATED) or \
+        if scope not in ("topic", "repo", "all") or (store_key and store_info(store_key) is None) or \
                 (topic and not NAME.fullmatch(topic)) or (scope == "topic" and not topic):
             return self.reply(400, doc("Search", "Unknown search scope.", topics=True))
-        stores = [("", ROOT), *((key, info[0]) for key, info in RELATED.items())] if scope == "all" else \
+        stores = [("", ROOT), *((key, store) for key, store in wiki_stores(WIKIS) if store != ROOT)] if scope == "all" else \
             [(store_key, store_info(store_key)[0])]
         pages, incomplete = collect(stores, topic if scope == "topic" else None) if query else ([], False)
         results, semantic = rank(query, pages) if pages else ([], True)
         items = "".join(
             f'<li><a href="{html.escape(topic_url(key, name) + path.name, quote=True)}">{html.escape(title)}</a> '
-            f'<small>{html.escape(name)}{f" ({html.escape(key)})" if key else ""}</small>'
+            f'<small>{html.escape(name)}{f" ({html.escape(wiki_label(key))})" if key else ""}</small>'
             f'<p class="snippet">{html.escape(text)}</p></li>'
             for (key, name, path), title, text in results)
         message = f"Results for {query}" if query else "Enter a search term."
@@ -698,7 +717,7 @@ def open_writer(args):
 
 def serve(args):
     """Handle `lwiki serve` (options in cli.py); blocks until the server stops."""
-    global ROOT, RELATED, CONTEXT_ROOTS, LAUNCH_WORKSPACE, URL, writer, stream_stdin, agent_name, adapter_name
+    global ROOT, RELATED, WIKIS, CONTEXT_ROOTS, LAUNCH_WORKSPACE, URL, writer, stream_stdin, agent_name, adapter_name
     workspace = Path.cwd().resolve()
     LAUNCH_WORKSPACE = workspace
     host = args.host or next((host for env, host in (
@@ -722,7 +741,8 @@ def serve(args):
     default = default_root(workspace).resolve()
     if ROOT == default:  # only when not overridden
         migrate_local_docs()
-    RELATED = related_stores(ROOT, workspace, default.parent)
+    WIKIS = default.parent
+    RELATED = related_stores(ROOT, workspace, WIKIS)
     if not writer:
         agent.MODE = wake_mode(args.notify_stdout)
         stream_stdin = args.stream_stdin and args.notify_stdout
