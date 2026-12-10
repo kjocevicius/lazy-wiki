@@ -176,11 +176,12 @@ def resume(root, workspace, args):
 
 @json_command
 def search(root, workspace, args):
-    stores = [("", root)]
-    if args.all:
-        stores += [(key, store) for key, store in wiki_stores(default_root(workspace).parent.resolve()) if store != root]
+    query = args.query.strip()
+    if not query:
+        raise ValueError("Enter a search term.")
+    stores = wiki_stores(default_root(workspace).parent.resolve(), root) if args.all else [("", root)]
     pages, incomplete = collect(stores, args.topic)
-    results, semantic = rank(args.query, pages) if pages else ([], True)
+    results, semantic = rank(query, pages)
     return {"semantic": semantic, "incomplete": incomplete,
             "results": [{"path": path, "topic": topic, "title": title, "snippet": text}
                         for (_, topic, path), title, text in results]}

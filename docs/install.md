@@ -20,7 +20,8 @@ curl -fsSL https://raw.githubusercontent.com/kjocevicius/lazy-wiki/main/install.
 
 Extras: the SDK for standalone [ACP generation](usage.md#reopen-without-the-original-chat)
 and local semantic search of saved pages (fastembed; the first search downloads
-a ~70 MB model). `--minimal` skips them; search then matches words only.
+a ~70 MB model). If the model cannot load, search matches words only until
+the next CLI or viewer launch. `--minimal` skips both extras.
 If uv warns that its tool directory is not on
 `PATH`, fix that before starting a new agent session.
 

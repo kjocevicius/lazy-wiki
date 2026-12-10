@@ -239,7 +239,8 @@ def topic_url(key, topic):
 
 
 def wiki_label(key):
-    roots = store_info(key)[1]
+    info = store_info(key)
+    roots = info[1] if info else ()
     return roots[0].name if roots else key
 
 
@@ -301,13 +302,15 @@ def doc(title, body, refresh=False, markdown=False, mtime=None, page=None, warni
     if warnings:
         w = html.escape("; ".join(warnings))
         banner = f'<div id="lint">Page format: {w} <button class="fix" data-text="{w}">Fix</button></div>'
-    _, roots = store_info(store_key)
-    context = active_context(roots)
+    info = store_info(store_key)
+    context = active_context(info[1]) if info else None
+    if search is None:
+        search = (page.parent.name, "topic") if page else ("", "repo")
     context_label = f'<span id="context-root">Context root <code>{html.escape(str(context) if context else "Unavailable")}</code></span>'
     return (f'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">{meta}<title>{html.escape(title)}</title>{STYLE}'
             f'<header id="bar">{breadcrumbs}{context_label}{connection_indicator()}'
             f'<details id="tools"><summary>Tools</summary><div>{COPY.format(label="Copy path", text=html.escape(str(page))) if copy_path else ""}{STOP}</div></details></header>{COPY_SCRIPT}'
-            f'{search_form(*(search or (store_key, page.parent.name if page else "", "topic" if page else "repo")))}<script>{SEARCH}</script>{banner}'
+            f'{search_form(store_key, *search)}<script>{SEARCH}</script>{banner}'
             f'{content if content is not None else f'<pre id="md" data-stubs="{html.escape(json.dumps(stubs or {}), quote=True)}">{body}</pre>'}{f'<pre id="nav">{nav}</pre>' if nav else ""}{RENDER if markdown else ""}{LIVE.replace('__MTIME__', mtime) if mtime else ""}{HANDOFF}{extra}')
 
 
@@ -462,15 +465,19 @@ class Handler(BaseHTTPRequestHandler):
             return self.get_topics(query)
         store_key = ""
         if parts[0] in ("_worktrees", "_wikis"):
-            if len(parts) < 3 or (parts[0] == "_worktrees") != (parts[1] in RELATED) or store_info(parts[1]) is None:
+            if len(parts) < 3:
                 return self.not_found()
-            store_key, parts = parts[1], parts[2:]
+            route, store_key, *parts = parts
+            if (route == "_worktrees") != (store_key in RELATED):
+                return self.not_found()
         topic, page = parts[0], (parts[1] if len(parts) > 1 else "index").removesuffix(".md")
         if len(parts) > 2 or not NAME.match(topic) or not NAME.match(page):
             return self.not_found()
+        if (info := store_info(store_key)) is None:
+            return self.not_found()
         if len(parts) == 1 and not raw.endswith("/"):  # relative links need the trailing slash
             return self.reply(301, "", [("Location", topic_url(store_key, topic))])
-        store, roots = store_info(store_key)
+        store, roots = info
         path = checked_page(store, topic, page)
         if path is None:
             return self.not_found()
@@ -502,25 +509,26 @@ class Handler(BaseHTTPRequestHandler):
         self.get_stub(request, store_key)
 
     def search(self, query, scope, store_key, topic):
-        if scope not in ("topic", "repo", "all") or (store_key and store_info(store_key) is None) or \
-                (topic and not NAME.fullmatch(topic)) or (scope == "topic" and not topic):
+        info = store_info(store_key)
+        if (info is None or scope not in ("topic", "repo", "all")
+                or (topic and not NAME.fullmatch(topic)) or (scope == "topic" and not topic)):
             return self.reply(400, doc("Search", "Unknown search scope.", topics=True))
-        stores = [("", ROOT), *((key, store) for key, store in wiki_stores(WIKIS) if store != ROOT)] if scope == "all" else \
-            [(store_key, store_info(store_key)[0])]
+        stores = wiki_stores(WIKIS, ROOT) if scope == "all" else [(store_key, info[0])]
         pages, incomplete = collect(stores, topic if scope == "topic" else None) if query else ([], False)
-        results, semantic = rank(query, pages) if pages else ([], True)
+        results, semantic = rank(query, pages)
+        labels = {key: wiki_label(key) for key in {item[0] for item, _, _ in results} if key}
         items = "".join(
             f'<li><a href="{html.escape(topic_url(key, name) + path.name, quote=True)}">{html.escape(title)}</a> '
-            f'<small>{html.escape(name)}{f" ({html.escape(wiki_label(key))})" if key else ""}</small>'
+            f'<small>{html.escape(name)}{f" ({html.escape(labels[key])})" if key else ""}</small>'
             f'<p class="snippet">{html.escape(text)}</p></li>'
             for (key, name, path), title, text in results)
         message = f"Results for {query}" if query else "Enter a search term."
         content = f'<h1>{html.escape(message)}</h1>' + (f'<ul id="search-results">{items}</ul>' if items else '<p>No saved pages found.</p>' if query else '')
-        if not semantic:
-            content += "<p><small>Matching words only. Install <code>lazy-wiki[search]</code> for semantic search.</small></p>"
+        if pages and not semantic:
+            content += "<p><small>Semantic search unavailable. Matching words only.</small></p>"
         if incomplete:
             content += "<p>Some pages could not be searched; results may be incomplete.</p>"
-        self.reply(200, doc("Search", "", content=content, topics=True, search=(store_key, topic, scope)),
+        self.reply(200, doc("Search", "", content=content, topics=True, store_key=store_key, search=(topic, scope)),
                    [("Cache-Control", "no-store")])
 
     def stub_request(self, path):

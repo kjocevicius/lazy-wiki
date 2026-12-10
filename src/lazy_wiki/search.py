@@ -4,9 +4,13 @@ import hashlib
 import os
 import re
 import stat
+import tempfile
 import threading
+from itertools import chain
 from pathlib import Path
+from zipfile import BadZipFile
 
+from .agent import log
 from .pages import NAME
 
 MODEL = "BAAI/bge-small-en-v1.5"
@@ -63,7 +67,7 @@ def page_parts(raw, fallback):
     """Title and the paragraphs a snippet can show; blank lines and headings end a paragraph."""
     first, _, body = raw.partition("\n")
     paragraphs, lines = [], []
-    for line in [*body.splitlines(), ""]:
+    for line in chain(body.splitlines(), ("",)):
         if line.strip() and not line.lstrip().startswith("#"):
             lines.append(line)
         elif lines:
@@ -73,11 +77,11 @@ def page_parts(raw, fallback):
     return title, paragraphs or [title]
 
 
-def word_score(query, text):
-    """Share of query words in the text, plus 1 when the whole query appears."""
-    words = set(re.findall(r"\w+", query.casefold()))
-    found = words & set(re.findall(r"\w+", text.casefold()))
-    return len(found) / max(len(words), 1) + (normalized(query) in normalized(text))
+def word_score(words, phrase, text):
+    """Share of query words in the text, plus 1 when the whole phrase appears."""
+    text = normalized(text)
+    found = words.intersection(re.findall(r"\w+", text))
+    return len(found) / (len(words) or 1) + (phrase in text)
 
 
 def snippet(query, text):
@@ -87,29 +91,42 @@ def snippet(query, text):
     hits = [i for word in re.findall(r"\w+", query.casefold()) if (i := folded.find(word)) >= 0]
     start = max(0, min(hits, default=0) - SNIPPET // 4)
     start = text.rfind(" ", 0, start) + 1 if start else 0
-    end = text.rfind(" ", start, start + SNIPPET)
-    end = end if end > start else start + SNIPPET
+    end = min(len(text), start + SNIPPET)
+    if end < len(text) and (space := text.rfind(" ", start, end)) > start:
+        end = space
     return ("…" if start else "") + text[start:end] + ("…" if end < len(text) else "")
 
 
 def embedder():
     global _model, _vectors
-    if _model is None:
-        try:
-            import numpy as np
-            from fastembed import TextEmbedding
-        except ImportError:
-            _model = False
-        else:
-            if VECTORS.exists():
-                with np.load(VECTORS) as saved:
-                    _vectors = dict(zip(saved["keys"].tolist(), saved["vectors"]))
-            _model = TextEmbedding(MODEL, cache_dir=str(CACHE / "models"))  # default cache is a temp dir
+    if _model is not None:
+        return _model
+    try:
+        from fastembed import TextEmbedding
+    except ImportError:
+        _model = False
+        return _model
+    try:
+        _model = TextEmbedding(MODEL, cache_dir=str(CACHE / "models"))
+    except (OSError, RuntimeError, ValueError) as error:
+        log(f"semantic search unavailable: {error}")
+        _model = False
+        return _model
+
+    import numpy as np
+
+    try:
+        with np.load(VECTORS) as saved:
+            _vectors = dict(zip(saved["keys"].tolist(), saved["vectors"], strict=True))
+    except FileNotFoundError:
+        pass
+    except (BadZipFile, EOFError, KeyError, OSError, TypeError, ValueError) as error:
+        log(f"ignoring unreadable search cache {VECTORS}: {error}")
     return _model
 
 
 def semantic_scores(query, texts):
-    """Cosine similarity of each text to the query; None without fastembed."""
+    """Cosine similarity of each text to the query; None if semantic search is unavailable."""
     with _lock:
         model = embedder()
         if not model:
@@ -120,28 +137,39 @@ def semantic_scores(query, texts):
         if missing:
             # Small batches pad less: 8 used 0.5 GB and 10 s on 343 paragraphs; the default 256 used 6 GB and 20 s.
             _vectors.update(zip(missing, model.embed(list(missing.values()), batch_size=8)))
-            # shortcut: vectors of deleted or edited paragraphs stay cached; prune if the file grows large.
-            CACHE.mkdir(parents=True, exist_ok=True)
-            staged = VECTORS.with_suffix(".tmp.npz")  # atomic swap: several servers may share the cache
-            np.savez(staged, keys=np.array(list(_vectors)), vectors=np.array(list(_vectors.values())))
-            os.replace(staged, VECTORS)
+            # shortcut: last writer wins and old entries stay cached; merge or prune if rebuilds become costly.
+            try:
+                CACHE.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryDirectory(dir=CACHE) as folder:
+                    staged = Path(folder) / VECTORS.name
+                    np.savez(staged, keys=list(_vectors), vectors=list(_vectors.values()))
+                    os.replace(staged, VECTORS)
+            except OSError as error:
+                log(f"could not save search cache {VECTORS}: {error}")
         query_vector = next(model.query_embed(query))
         return [float(_vectors[key] @ query_vector) for key in keys]
 
 
 def rank(query, pages):
     """`pages`: (item, raw markdown, fallback title). Returns ([(item, title, snippet)], semantic)."""
+    if not pages:
+        return [], False
+    phrase = normalized(query)
+    words = set(re.findall(r"\w+", phrase))
     parsed = [(item, *page_parts(raw, fallback)) for item, raw, fallback in pages]
     texts = [f"{title}\n{paragraph}" for _, title, paragraphs in parsed for paragraph in paragraphs]
-    semantic = semantic_scores(query, texts) if texts else None
-    scores = iter(semantic or [])
+    semantic = semantic_scores(query, texts)
+    scores = iter(semantic) if semantic is not None else None
     best = []
     for item, title, paragraphs in parsed:
-        title_score = word_score(query, title)
         # Word hits keep exact identifiers on top; semantic similarity finds other phrasings.
-        score, paragraph = max((word_score(query, p) + title_score + (next(scores) if semantic else 0), p)
-                               for p in paragraphs)
-        if semantic or score > 0:
-            best.append((score, item, title, snippet(query, paragraph)))
-    best.sort(key=lambda result: -result[0])
-    return [(item, title, text) for _, item, title, text in best[:LIMIT]], semantic is not None
+        score, paragraph = max(
+            ((word_score(words, phrase, paragraph) + (next(scores) if scores is not None else 0), paragraph)
+             for paragraph in paragraphs),
+            key=lambda match: match[0],
+        )
+        score += word_score(words, phrase, title)
+        if scores is not None or score > 0:
+            best.append((score, item, title, paragraph))
+    best.sort(key=lambda result: result[0], reverse=True)
+    return [(item, title, snippet(query, paragraph)) for _, item, title, paragraph in best[:LIMIT]], scores is not None

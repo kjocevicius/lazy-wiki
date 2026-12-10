@@ -14,9 +14,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from lazy_wiki import agent, codex_status
+from lazy_wiki import agent, codex_status, search
 from lazy_wiki import server as lazy_wiki
 from lazy_wiki.pages import link_selection, publish
 
@@ -87,14 +87,15 @@ class LazyWiki(unittest.TestCase):
             for topic, title in (("t", "In t"), ("u", "In u")):
                 (root / topic).mkdir()
                 (root / topic / "index.md").write_text(f"# {title}\n\nA needle here.\n")
-            def search(*args, check=True):
-                result = subprocess.run([*CLI, "--root", folder, "search", "needle", *args], cwd=root,
+            def search(*args, query="needle", check=True):
+                result = subprocess.run([*CLI, "--root", folder, "search", query, *args], cwd=root,
                                         capture_output=True, text=True, check=check)
                 return json.loads(result.stdout) if check else result
             self.assertEqual({r["title"] for r in search()["results"]}, {"In t", "In u"})
             self.assertEqual(search("--topic", "t")["results"], [{
                 "path": str(root / "t" / "index.md"), "topic": "t", "title": "In t", "snippet": "A needle here."}])
             self.assertIn("Invalid topic", search("--topic", "../u", check=False).stderr)
+            self.assertIn("Enter a search term", search(query=" \t ", check=False).stderr)
 
     def test_cli_publishes_new_and_edited_drafts(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -393,13 +394,14 @@ for line in sys.stdin:
         self.assertIn("In t", repo)
         self.assertIn("In u", repo)
         self.assertEqual(get(self.url + "_search?q=needle&scope=topic&topic=../u")[0], 400)
+        self.assertIn("Enter a search term.", get(self.url + "_search?q=++")[1])
         self.assertEqual(get(self.url + "_search?q=needle&store=nope")[0], 400)
 
     def test_search_ranks_semantic_hits_and_centers_snippets(self):
-        from lazy_wiki import search
         long = "filler " * 60 + "the needle sits here " + "tail " * 60
         self.assertIn("the needle sits here", search.snippet("needle", long))
         self.assertLessEqual(len(search.snippet("needle", long)), search.SNIPPET + 2)
+        self.assertTrue(search.snippet("needle", "filler " * 60 + "the needle sits here").endswith("needle sits here"))
         pages = [("exact", "# Exact\n\nneedle\n", "exact"), ("close", "# Close\n\nsynonym\n", "close"),
                  ("far", "# Far\n\nunrelated\n", "far")]
         with patch.object(search, "semantic_scores", lambda query, texts: [0.5, 0.9, 0.1]):
@@ -408,6 +410,41 @@ for line in sys.stdin:
         self.assertEqual([item for item, _, _ in results], ["exact", "close", "far"])
         with patch.object(search, "semantic_scores", lambda query, texts: None):
             self.assertEqual(search.rank("needle", pages), ([("exact", "Exact", "needle")], False))
+            tied = [("one", "# Test\n\nFirst needle.\n\nSecond needle.", "one")]
+            self.assertEqual(search.rank("needle", tied)[0], [("one", "Test", "First needle.")])
+
+    def test_search_falls_back_when_the_model_cannot_initialize(self):
+        pages = [("exact", "# Found\n\nneedle\n", "exact")]
+        backend = Mock()
+        backend.TextEmbedding.side_effect = ValueError("model unavailable")
+        with (patch.dict(sys.modules, {"fastembed": backend}),
+              patch.object(search, "_model", None),
+              patch.object(search, "log") as log):
+            self.assertEqual(search.rank("needle", pages), ([("exact", "Found", "needle")], False))
+            log.assert_called_once_with("semantic search unavailable: model unavailable")
+
+    @unittest.skipUnless(importlib.util.find_spec("numpy"), "optional NumPy is unavailable")
+    def test_search_rebuilds_an_unreadable_vector_cache(self):
+        import numpy as np
+
+        model = Mock()
+        model.embed.side_effect = lambda texts, **_kwargs: (np.array([1., 0.]) for _ in texts)
+        model.query_embed.side_effect = lambda _query: iter([np.array([1., 0.])])
+        with tempfile.TemporaryDirectory() as folder:
+            cache = Path(folder)
+            vectors = cache / "vectors.npz"
+            vectors.write_bytes(b"not an archive")
+            with (patch.multiple(search, CACHE=cache, VECTORS=vectors, _model=None, _vectors={}),
+                  patch.dict(sys.modules, {"fastembed": Mock(TextEmbedding=Mock(return_value=model))}),
+                  patch.object(search, "log")):
+                with patch.object(search.os, "replace", side_effect=OSError("read-only cache")):
+                    self.assertEqual(search.semantic_scores("question", ["answer"]), [1.])
+                self.assertEqual(set(cache.iterdir()), {vectors})
+                self.assertEqual(search.semantic_scores("question", ["another answer"]), [1.])
+                model.embed.reset_mock()
+                with patch.multiple(search, _model=None, _vectors={}):
+                    self.assertEqual(search.semantic_scores("question", ["answer", "another answer"]), [1., 1.])
+                model.embed.assert_not_called()
 
     def test_stop(self):
         p = self.start()
@@ -514,6 +551,13 @@ for line in sys.stdin:
                     self.assertEqual(get(url + zebra + "gone.md")[0], 404)
                     self.assertEqual(get(url + "_worktrees/-elsewhere-repo/notes/")[0], 404)
                     self.assertEqual(get(url + f"_wikis/{store.name}/shared/")[0], 404)
+                    scoped = get(url + "_search?q=zebra&scope=repo&store=-elsewhere-repo")[1]
+                    self.assertIn("Elsewhere index", scoped)
+                    self.assertNotIn("Worktree child", get(url + "_search?q=child&scope=repo&store=-elsewhere-repo")[1])
+                    self.assertIn('name="store" value="-elsewhere-repo"', scoped)
+                    (other / "metadata.json").write_text(json.dumps({"context-roots": "invalid"}))
+                    found = get(url + "_search?q=zebra&scope=all")[1]
+                    self.assertIn("<small>notes (-elsewhere-repo)</small>", found)
                     cli = json.loads(subprocess.check_output([*CLI, "search", "zebra", "--all"], cwd=main, env=env, text=True))
                     self.assertEqual(cli["results"][0]["path"], str(other / "notes" / "index.md"))
                     self.assertIn("# Worktree index", get(url + route)[1])

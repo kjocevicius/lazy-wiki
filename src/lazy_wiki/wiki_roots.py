@@ -129,23 +129,34 @@ def wiki_store(parent, name):
     return None
 
 
-def wiki_stores(parent):
-    """Every store under `parent` as (name, path), sorted by name."""
+def wiki_stores(parent, root):
+    """Current store first, then other local stores sorted by name."""
+    yield "", root
     try:
-        names = sorted(path.name for path in parent.iterdir())
+        entries = sorted(parent.iterdir())
     except OSError:
-        return []
-    return [(name, store) for name in names if (store := wiki_store(parent, name))]
+        return
+    for entry in entries:
+        if entry != root and (store := wiki_store(parent, entry.name)):
+            yield entry.name, store
 
 
 def recorded_roots(store):
     """Context roots from metadata.json as recorded, without git calls or writes."""
-    try:
-        meta = json.loads((store / "metadata.json").read_text())
-        entries = [*meta.get("context-roots", []), meta.get("context-root")]
-    except (OSError, ValueError, AttributeError, TypeError):
+    path = store / "metadata.json"
+    if path.is_symlink() or not path.is_file():
         return ()
-    return tuple(Path(entry) for entry in entries if isinstance(entry, str) and entry)
+    try:
+        meta = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ()
+    if not isinstance(meta, dict):
+        return ()
+    entries = meta.get("context-roots")
+    roots = [Path(entry) for entry in entries if isinstance(entry, str) and entry] if isinstance(entries, list) else []
+    if isinstance(legacy := meta.get("context-root"), str) and legacy:
+        roots.append(Path(legacy))
+    return tuple(roots)
 
 
 def active_context(roots):
