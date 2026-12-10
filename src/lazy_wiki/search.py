@@ -11,7 +11,7 @@ from pathlib import Path
 from zipfile import BadZipFile
 
 from .agent import log
-from .pages import NAME
+from .pages import FOOTER, NAME, prose_ranges
 
 MODEL = "BAAI/bge-small-en-v1.5"
 CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "lazy-wiki"
@@ -64,17 +64,30 @@ def normalized(text):
 
 
 def page_parts(raw, fallback):
-    """Title and the paragraphs a snippet can show; blank lines and headings end a paragraph."""
+    """Return the title, searchable passages, and first paragraph of the Answer section."""
     first, _, body = raw.partition("\n")
+    body_lines = body.rstrip().splitlines()
+    if body_lines and FOOTER.fullmatch(body_lines[-1]):
+        body_lines.pop()
+    headings = {i: body_lines[i][3:].strip().casefold()
+                for start, end in prose_ranges(body_lines)
+                for i in range(start, end) if body_lines[i].startswith("## ")}
     paragraphs, lines = [], []
-    for line in chain(body.splitlines(), ("",)):
+    section = answer = ""
+    for i, line in enumerate(chain(body_lines, ("",))):
         if line.strip() and not line.lstrip().startswith("#"):
             lines.append(line)
-        elif lines:
-            paragraphs.append(" ".join(visible("\n".join(lines)).split()))
-            lines = []
+            continue
+        if lines and section != "dig deeper":
+            text = " ".join(visible("\n".join(lines)).split())
+            if text:
+                paragraphs.append(text)
+                if section == "answer" and not answer:
+                    answer = text
+        lines.clear()
+        section = headings.get(i, section)
     title = " ".join(visible(first).split()) or fallback
-    return title, paragraphs or [title]
+    return title, paragraphs or [title], answer
 
 
 def word_score(words, phrase, text):
@@ -157,19 +170,23 @@ def rank(query, pages):
     phrase = normalized(query)
     words = set(re.findall(r"\w+", phrase))
     parsed = [(item, *page_parts(raw, fallback)) for item, raw, fallback in pages]
-    texts = [f"{title}\n{paragraph}" for _, title, paragraphs in parsed for paragraph in paragraphs]
+    texts = [f"{title}\n{paragraph}" for _, title, paragraphs, _ in parsed for paragraph in paragraphs]
     semantic = semantic_scores(query, texts)
     scores = iter(semantic) if semantic is not None else None
     best = []
-    for item, title, paragraphs in parsed:
-        # Word hits keep exact identifiers on top; semantic similarity finds other phrasings.
-        score, paragraph = max(
-            ((word_score(words, phrase, paragraph) + (next(scores) if scores is not None else 0), paragraph)
-             for paragraph in paragraphs),
-            key=lambda match: match[0],
-        )
+    for item, title, paragraphs, answer in parsed:
+        # Rank with all searchable passages; preview the Answer unless another passage has better word hits.
+        score, match = float("-inf"), paragraphs[0]
+        best_words, preview = 0, answer
+        for paragraph in paragraphs:
+            words_score = word_score(words, phrase, paragraph)
+            passage_score = words_score + (next(scores) if scores is not None else 0)
+            if passage_score > score:
+                score, match = passage_score, paragraph
+            if words_score > best_words or (words_score == best_words and paragraph == answer):
+                best_words, preview = words_score, paragraph
         score += word_score(words, phrase, title)
         if scores is not None or score > 0:
-            best.append((score, item, title, paragraph))
+            best.append((score, item, title, preview or match))
     best.sort(key=lambda result: result[0], reverse=True)
     return [(item, title, snippet(query, paragraph)) for _, item, title, paragraph in best[:LIMIT]], scores is not None

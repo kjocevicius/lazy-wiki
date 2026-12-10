@@ -421,6 +421,35 @@ for line in sys.stdin:
             tied = [("one", "# Test\n\nFirst needle.\n\nSecond needle.", "one")]
             self.assertEqual(search.rank("needle", tied)[0], [("one", "Test", "First needle.")])
 
+    def test_search_uses_page_content_instead_of_commit_footer(self):
+        prose = "A map connects each page to its children."
+        for footer in ("commit 104eab0", "commit unavailable"):
+            with self.subTest(footer=footer):
+                pages = [("tree", f"# Page tree\n\n{prose}\n\n{footer}\n\n", "tree")]
+                with patch.object(search, "semantic_scores",
+                                  lambda _query, texts: [0.9 if "\ncommit " in text else 0.1 for text in texts]):
+                    self.assertEqual(search.rank("diagram", pages), ([("tree", "Page tree", prose)], True))
+                with patch.object(search, "semantic_scores", return_value=None):
+                    self.assertEqual(search.rank(footer.split()[-1], pages), ([], False))
+
+    def test_search_previews_the_answer_unless_a_passage_matches_the_query(self):
+        answer = "Pages are organized by their same-folder links."
+        detail = "`page_tree` walks the links in document order."
+        markdown = (
+            f"# Page tree\n\n## Answer\n\n{answer}\n\n## Details\n\n{detail}\n\n"
+            "```text\n## Dig deeper\nfenced_identifier\n```\n\n"
+            "## Caveats\n\nCitations reflect the working tree.\n\n"
+            "## Dig deeper\n\n[Topic about marmots](more.md)\n"
+        )
+        pages = [("tree", markdown, "tree")]
+        with patch.object(search, "semantic_scores",
+                          lambda _query, texts: [0.9 if "Citations" in text else 0.1 for text in texts]):
+            self.assertEqual(search.rank("diagram", pages), ([("tree", "Page tree", answer)], True))
+            self.assertEqual(search.rank("page_tree", pages), ([("tree", "Page tree", detail.replace("`", ""))], True))
+        with patch.object(search, "semantic_scores", return_value=None):
+            self.assertEqual(search.rank("marmots", pages), ([], False))
+            self.assertIn("fenced_identifier", search.rank("fenced_identifier", pages)[0][0][2])
+
     def test_search_falls_back_when_the_model_cannot_initialize(self):
         pages = [("exact", "# Found\n\nneedle\n", "exact")]
         backend = Mock()
