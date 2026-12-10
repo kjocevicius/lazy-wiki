@@ -20,6 +20,7 @@ from .pages import (
     topic_dirs,
     topic_title,
 )
+from .search import collect, rank
 from .wiki_request import PageRequest
 from .wiki_roots import (
     can_generate,
@@ -29,6 +30,7 @@ from .wiki_roots import (
     prepare_store,
     related_stores,
     storage_root,
+    wiki_stores,
     workspace_commit,
 )
 from .wiki_status import server_status, source_drift
@@ -170,3 +172,16 @@ def resume(root, workspace, args):
         notes = None
     return {"page": page, "notes": notes, "server": server_status(root),
             "possibly_stale": source_drift(page.parent, workspace, notes)}
+
+
+@json_command
+def search(root, workspace, args):
+    query = args.query.strip()
+    if not query:
+        raise ValueError("Enter a search term.")
+    stores = wiki_stores(default_root(workspace).parent.resolve(), root) if args.all else [("", root)]
+    pages, incomplete = collect(stores, args.topic)
+    results, semantic = rank(query, pages)
+    return {"semantic": semantic, "incomplete": incomplete,
+            "results": [{"path": path, "topic": topic, "title": title, "snippet": text}
+                        for (_, topic, path), title, text in results]}

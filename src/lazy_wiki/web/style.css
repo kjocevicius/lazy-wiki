@@ -22,7 +22,7 @@ button{background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:6
 .waiting{overflow-wrap:anywhere}
 #connection{color:#b1bac4;font-size:12px;overflow-wrap:anywhere;min-width:0;margin-right:4px}
 #context-root{color:#b1bac4;font-size:12px;overflow-wrap:anywhere;min-width:0;margin-right:auto}
-#search{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:8px 0}#search input{min-width:0;flex:1;background:#161b22;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:6px}
+#search{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:8px 0}#search select{background:#161b22;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:6px}.snippet{margin:2px 0 10px;color:#9198a1}#search input{min-width:0;flex:1;background:#161b22;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:6px}
 #topic-home{overflow-wrap:anywhere}
 #topic-start{background:#161b22;border:1px solid #30363d;border-radius:6px;padding:16px}
 #topic-start label{display:block;font-weight:600;margin-bottom:8px}

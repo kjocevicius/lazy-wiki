@@ -8,27 +8,30 @@ On macOS or Linux, with [uv](https://docs.astral.sh/uv/getting-started/installat
 curl -fsSL https://raw.githubusercontent.com/kjocevicius/lazy-wiki/main/install.sh | bash
 ```
 
-The installer installs the `lwiki` CLI from PyPI, then asks which detected
+The installer installs the `lwiki` CLI from PyPI with all extras, then asks which detected
 agents to set up: press Enter for all of them, type names to choose, or type
 `none` for the CLI only. Rerun it to update. To skip the prompt, pass flags
 after `bash -s --`:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/kjocevicius/lazy-wiki/main/install.sh | bash -s -- --agent codex --agent opencode
-curl -fsSL https://raw.githubusercontent.com/kjocevicius/lazy-wiki/main/install.sh | bash -s -- --cli-only --acp
+curl -fsSL https://raw.githubusercontent.com/kjocevicius/lazy-wiki/main/install.sh | bash -s -- --cli-only
 ```
 
-`--acp` adds the optional SDK for standalone [ACP generation](usage.md#reopen-without-the-original-chat);
-pass it again when updating. If uv warns that its tool directory is not on
+Extras: the SDK for standalone [ACP generation](usage.md#reopen-without-the-original-chat)
+and local semantic search of saved pages (fastembed; the first search downloads
+a ~70 MB model). If the model cannot load, search matches words only until
+the next CLI or viewer launch. `--minimal` skips both extras.
+If uv warns that its tool directory is not on
 `PATH`, fix that before starting a new agent session.
 
 ## CLI only
 
 ```bash
-uv tool install lazy-wiki   # or: pipx install lazy-wiki
+uv tool install 'lazy-wiki[acp,search]'   # or: pipx install 'lazy-wiki[acp,search]'
 ```
 
-Use `lazy-wiki[acp]` to include ACP. Requires Python 3.12 or later.
+Drop the extras for a minimal install without ACP or semantic search. Requires Python 3.12 or later.
 
 ## Agent setup
 
