@@ -518,7 +518,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400, doc("Search", "Unknown search scope.", topics=True))
         stores = wiki_stores(WIKIS, ROOT) if scope == "all" else [(store_key, info[0])]
         pages, incomplete = collect(stores, topic if scope == "topic" else None) if query else ([], False)
-        results, semantic = rank(query, pages)
+        try:
+            results, semantic = rank(query, pages)
+        except OSError as error:
+            return self.reply(500, doc("Search", str(error), topics=True, store_key=store_key, search=(topic, scope)))
         labels = {key: wiki_label(key) for key in {item[0] for item, _, _ in results} if key}
         items = "".join(
             f'<li><a href="{html.escape(topic_url(key, name) + path.name, quote=True)}">{html.escape(title)}</a> '

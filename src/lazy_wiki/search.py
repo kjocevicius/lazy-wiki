@@ -6,7 +6,7 @@ import re
 import sqlite3
 import stat
 import threading
-from contextlib import closing, nullcontext
+from contextlib import closing
 from itertools import chain
 from pathlib import Path
 
@@ -132,46 +132,29 @@ def passage_vectors(model, texts):
     import numpy as np
 
     keys = [hashlib.sha256(text.encode()).digest() for text in texts]
-    missing = dict(zip(keys, texts))
+    passages = dict(zip(keys, texts))
     vectors = {}
-    with closing_cache() as db:
-        if db is not None:
-            try:
-                for key in missing:
-                    row = db.execute("SELECT vector FROM vectors WHERE model = ? AND hash = ?", (MODEL, key)).fetchone()
-                    if row is not None:
-                        vectors[key] = np.frombuffer(row[0], dtype="<f4")
-            except sqlite3.Error as error:
-                log(f"could not read search cache {VECTORS}: {error}")
-        missing = {key: text for key, text in missing.items() if key not in vectors}
-        if missing:
-            # Small batches limit padding and peak memory.
-            fresh = dict(zip(missing, model.embed(list(missing.values()), batch_size=8), strict=True))
-            vectors.update(fresh)
-            if db is not None:
-                try:
-                    with db:
-                        db.executemany("INSERT OR IGNORE INTO vectors VALUES (?, ?, ?)",
-                                       ((MODEL, key, np.asarray(vector, dtype="<f4").tobytes())
-                                        for key, vector in fresh.items()))
-                except sqlite3.Error as error:
-                    log(f"could not save search cache {VECTORS}: {error}")
-    return [vectors[key] for key in keys]
 
-
-def closing_cache():
-    db = None
+    CACHE.mkdir(parents=True, exist_ok=True)
     try:
-        CACHE.mkdir(parents=True, exist_ok=True)
-        db = sqlite3.connect(VECTORS, timeout=1)
-        db.execute("CREATE TABLE IF NOT EXISTS vectors (model TEXT, hash BLOB, vector BLOB NOT NULL, "
-                   "PRIMARY KEY (model, hash)) WITHOUT ROWID")
-    except (OSError, sqlite3.Error) as error:
-        if db is not None:
-            db.close()
-        log(f"could not open search cache {VECTORS}: {error}")
-        return nullcontext()
-    return closing(db)
+        with closing(sqlite3.connect(VECTORS, timeout=1)) as db, db:
+            db.execute("CREATE TABLE IF NOT EXISTS vectors (model TEXT, hash BLOB, vector BLOB NOT NULL, "
+                       "PRIMARY KEY (model, hash)) WITHOUT ROWID")
+            for key in passages:
+                row = db.execute("SELECT vector FROM vectors WHERE model = ? AND hash = ?", (MODEL, key)).fetchone()
+                if row is not None:
+                    vectors[key] = np.frombuffer(row[0], dtype="<f4")
+            missing = {key: text for key, text in passages.items() if key not in vectors}
+            if missing:
+                # Small batches limit padding and peak memory.
+                fresh = dict(zip(missing, model.embed(list(missing.values()), batch_size=8), strict=True))
+                db.executemany("INSERT OR IGNORE INTO vectors VALUES (?, ?, ?)",
+                               ((MODEL, key, np.asarray(vector, dtype="<f4").tobytes())
+                                for key, vector in fresh.items()))
+                vectors.update(fresh)
+    except sqlite3.Error as error:
+        raise OSError(f"Could not use search cache {VECTORS}: {error}") from error
+    return [vectors[key] for key in keys]
 
 
 def semantic_scores(query, texts):

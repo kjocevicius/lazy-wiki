@@ -494,8 +494,10 @@ for line in sys.stdin:
                     self.assertEqual(search.semantic_scores("question", ["Title\nOriginal.", "Title\nNew passage."]),
                                      [1., 1.])
                 model.embed.assert_not_called()
-                with patch.object(search, "VECTORS", cache), patch.object(search, "log"):
-                    self.assertEqual(search.semantic_scores("question", ["uncached"]), [1.])
+                with (patch.object(search, "VECTORS", cache),
+                      self.assertRaisesRegex(OSError, "Could not use search cache")):
+                    search.semantic_scores("question", ["uncached"])
+                model.embed.assert_not_called()
 
     def test_stop(self):
         p = self.start()
