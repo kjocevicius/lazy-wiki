@@ -15,7 +15,7 @@ from .pages import FOOTER, NAME, prose_ranges
 
 MODEL = "BAAI/bge-small-en-v1.5"
 CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "lazy-wiki"
-VECTORS = CACHE / "vectors.sqlite3"
+VECTORS = Path.home() / ".lazy-wiki" / "vectors.sqlite3"
 SNIPPET = 220
 LIMIT = 20
 
@@ -135,7 +135,7 @@ def passage_vectors(model, texts):
     passages = dict(zip(keys, texts))
     vectors = {}
 
-    CACHE.mkdir(parents=True, exist_ok=True)
+    VECTORS.parent.mkdir(parents=True, exist_ok=True)
     try:
         with closing(sqlite3.connect(VECTORS, timeout=1)) as db, db:
             db.execute("CREATE TABLE IF NOT EXISTS vectors (model TEXT, hash BLOB, vector BLOB NOT NULL, "

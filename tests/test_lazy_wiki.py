@@ -469,7 +469,7 @@ for line in sys.stdin:
         model.query_embed.side_effect = lambda _query: iter([np.array([1., 0.])])
         with tempfile.TemporaryDirectory() as folder:
             cache = Path(folder)
-            vectors = cache / "vectors.sqlite3"
+            vectors = cache / ".lazy-wiki" / "vectors.sqlite3"
             root = cache / "wiki"
             topic = root / "topic"
             topic.mkdir(parents=True)
@@ -477,7 +477,7 @@ for line in sys.stdin:
             page.write_text("# Title\n\nOriginal.")
             stop = Mock()
             stop.is_set.side_effect = [False, False, False, True]
-            with (patch.multiple(search, CACHE=cache, VECTORS=vectors, _model=None),
+            with (patch.multiple(search, VECTORS=vectors, _model=None),
                   patch.dict(sys.modules, {"fastembed": Mock(TextEmbedding=Mock(return_value=model))})):
                 self.assertEqual(search.semantic_scores("question", ["Title\nOriginal."]), [1.])
                 model.embed.reset_mock()
