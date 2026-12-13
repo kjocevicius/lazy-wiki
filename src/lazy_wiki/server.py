@@ -36,7 +36,7 @@ from .pages import (
     topic_dirs,
     topic_title,
 )
-from .search import collect, rank
+from .search import collect, rank, warm_changes
 from .wiki_request import PageRequest
 from .wiki_roots import (
     active_context,
@@ -767,9 +767,12 @@ def serve(args):
     log(f"url {URL} root {ROOT} wake {current_wake()} pid {os.getpid()}")
     if not args.no_open:
         open_viewer(URL + (f"{args.topic}/" if args.topic else ""))
+    stop_warming = threading.Event()
+    threading.Thread(target=warm_changes, args=(ROOT, stop_warming), daemon=True).start()
     try:
         srv.serve_forever()
     finally:
+        stop_warming.set()
         try:
             if writer:
                 writer.close()

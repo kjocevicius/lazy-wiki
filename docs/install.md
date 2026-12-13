@@ -19,9 +19,12 @@ curl -fsSL https://raw.githubusercontent.com/kjocevicius/lazy-wiki/main/install.
 ```
 
 Extras: the SDK for standalone [ACP generation](usage.md#reopen-without-the-original-chat)
-and local semantic search of saved pages (fastembed; the first search downloads
-a ~70 MB model). If the model cannot load, search matches words only until
-the next CLI or viewer launch. `--minimal` skips both extras.
+and local semantic search of saved pages (FastEmbed; first use downloads a ~70 MB
+model). While the viewer is running, new and edited pages in its wiki are embedded
+in the background. Search fills in missing vectors and reuses them across launches
+from `$XDG_CACHE_HOME/lazy-wiki/vectors.sqlite3` (`~/.cache` if unset). If the model
+cannot load, search matches words only until the next CLI or viewer launch.
+`--minimal` skips both extras.
 If uv warns that its tool directory is not on
 `PATH`, fix that before starting a new agent session.
 

@@ -3,25 +3,24 @@
 import hashlib
 import os
 import re
+import sqlite3
 import stat
-import tempfile
 import threading
+from contextlib import closing, nullcontext
 from itertools import chain
 from pathlib import Path
-from zipfile import BadZipFile
 
 from .agent import log
 from .pages import FOOTER, NAME, prose_ranges
 
 MODEL = "BAAI/bge-small-en-v1.5"
 CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "lazy-wiki"
-VECTORS = CACHE / f"vectors-{MODEL.replace('/', '_')}.npz"
+VECTORS = CACHE / "vectors.sqlite3"
 SNIPPET = 220
 LIMIT = 20
 
-_lock = threading.Lock()  # one model and vector cache per server, shared by request threads
-_model = None  # None: not loaded yet; False: fastembed not installed
-_vectors = {}
+_lock = threading.Lock()  # serialize model use between search and background warming
+_model = None  # None: not loaded yet; False: unavailable
 
 
 def collect(stores, topic=None):
@@ -111,7 +110,7 @@ def snippet(query, text):
 
 
 def embedder():
-    global _model, _vectors
+    global _model
     if _model is not None:
         return _model
     try:
@@ -126,16 +125,53 @@ def embedder():
         _model = False
         return _model
 
+    return _model
+
+
+def passage_vectors(model, texts):
     import numpy as np
 
+    keys = [hashlib.sha256(text.encode()).digest() for text in texts]
+    missing = dict(zip(keys, texts))
+    vectors = {}
+    with closing_cache() as db:
+        if db is not None:
+            try:
+                for key in missing:
+                    row = db.execute("SELECT vector FROM vectors WHERE model = ? AND hash = ?", (MODEL, key)).fetchone()
+                    if row is not None:
+                        vectors[key] = np.frombuffer(row[0], dtype="<f4")
+            except sqlite3.Error as error:
+                log(f"could not read search cache {VECTORS}: {error}")
+        missing = {key: text for key, text in missing.items() if key not in vectors}
+        if missing:
+            # Small batches limit padding and peak memory.
+            fresh = dict(zip(missing, model.embed(list(missing.values()), batch_size=8), strict=True))
+            vectors.update(fresh)
+            if db is not None:
+                try:
+                    with db:
+                        db.executemany("INSERT OR IGNORE INTO vectors VALUES (?, ?, ?)",
+                                       ((MODEL, key, np.asarray(vector, dtype="<f4").tobytes())
+                                        for key, vector in fresh.items()))
+                except sqlite3.Error as error:
+                    log(f"could not save search cache {VECTORS}: {error}")
+    return [vectors[key] for key in keys]
+
+
+def closing_cache():
+    db = None
     try:
-        with np.load(VECTORS) as saved:
-            _vectors = dict(zip(saved["keys"].tolist(), saved["vectors"], strict=True))
-    except FileNotFoundError:
-        pass
-    except (BadZipFile, EOFError, KeyError, OSError, TypeError, ValueError) as error:
-        log(f"ignoring unreadable search cache {VECTORS}: {error}")
-    return _model
+        CACHE.mkdir(parents=True, exist_ok=True)
+        db = sqlite3.connect(VECTORS, timeout=1)
+        db.execute("CREATE TABLE IF NOT EXISTS vectors (model TEXT, hash BLOB, vector BLOB NOT NULL, "
+                   "PRIMARY KEY (model, hash)) WITHOUT ROWID")
+    except (OSError, sqlite3.Error) as error:
+        if db is not None:
+            db.close()
+        log(f"could not open search cache {VECTORS}: {error}")
+        return nullcontext()
+    return closing(db)
 
 
 def semantic_scores(query, texts):
@@ -144,23 +180,38 @@ def semantic_scores(query, texts):
         model = embedder()
         if not model:
             return None
-        import numpy as np
-        keys = [hashlib.sha256(text.encode()).hexdigest() for text in texts]
-        missing = {key: text for key, text in zip(keys, texts) if key not in _vectors}
-        if missing:
-            # Small batches pad less: 8 used 0.5 GB and 10 s on 343 paragraphs; the default 256 used 6 GB and 20 s.
-            _vectors.update(zip(missing, model.embed(list(missing.values()), batch_size=8)))
-            # shortcut: last writer wins and old entries stay cached; merge or prune if rebuilds become costly.
-            try:
-                CACHE.mkdir(parents=True, exist_ok=True)
-                with tempfile.TemporaryDirectory(dir=CACHE) as folder:
-                    staged = Path(folder) / VECTORS.name
-                    np.savez(staged, keys=list(_vectors), vectors=list(_vectors.values()))
-                    os.replace(staged, VECTORS)
-            except OSError as error:
-                log(f"could not save search cache {VECTORS}: {error}")
+        vectors = passage_vectors(model, texts)
         query_vector = next(model.query_embed(query))
-        return [float(_vectors[key] @ query_vector) for key in keys]
+        return [float(vector @ query_vector) for vector in vectors]
+
+
+def warm_changes(root, stop):
+    """Precompute passages for pages created or changed while the viewer runs."""
+    # shortcut: poll the active wiki only; search fills misses in other wikis and while offline.
+    previous = None
+    while not stop.is_set():
+        current = {}
+        for path in root.glob("*/*.md"):
+            try:
+                if (not NAME.fullmatch(path.parent.name) or not NAME.fullmatch(path.stem)
+                        or not stat.S_ISDIR(path.parent.lstat().st_mode)):
+                    continue
+                info = path.lstat()
+                if not stat.S_ISREG(info.st_mode):
+                    continue
+                revision = (info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size)
+                current[path] = revision
+                if previous is None or previous.get(path) == revision:
+                    continue
+                title, paragraphs, _ = page_parts(path.read_text(errors="replace"), path.stem)
+                with _lock:
+                    if not (model := embedder()):
+                        return
+                    passage_vectors(model, [f"{title}\n{paragraph}" for paragraph in paragraphs])
+            except (OSError, RuntimeError, ValueError) as error:
+                log(f"could not warm search cache for {path}: {error}")
+        previous = current
+        stop.wait(2)
 
 
 def rank(query, pages):

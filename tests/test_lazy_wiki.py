@@ -461,7 +461,7 @@ for line in sys.stdin:
             log.assert_called_once_with("semantic search unavailable: model unavailable")
 
     @unittest.skipUnless(importlib.util.find_spec("numpy"), "optional NumPy is unavailable")
-    def test_search_rebuilds_an_unreadable_vector_cache(self):
+    def test_search_persists_vectors_and_warms_changed_pages(self):
         import numpy as np
 
         model = Mock()
@@ -469,19 +469,33 @@ for line in sys.stdin:
         model.query_embed.side_effect = lambda _query: iter([np.array([1., 0.])])
         with tempfile.TemporaryDirectory() as folder:
             cache = Path(folder)
-            vectors = cache / "vectors.npz"
-            vectors.write_bytes(b"not an archive")
-            with (patch.multiple(search, CACHE=cache, VECTORS=vectors, _model=None, _vectors={}),
-                  patch.dict(sys.modules, {"fastembed": Mock(TextEmbedding=Mock(return_value=model))}),
-                  patch.object(search, "log")):
-                with patch.object(search.os, "replace", side_effect=OSError("read-only cache")):
-                    self.assertEqual(search.semantic_scores("question", ["answer"]), [1.])
-                self.assertEqual(set(cache.iterdir()), {vectors})
-                self.assertEqual(search.semantic_scores("question", ["another answer"]), [1.])
+            vectors = cache / "vectors.sqlite3"
+            root = cache / "wiki"
+            topic = root / "topic"
+            topic.mkdir(parents=True)
+            page = topic / "page.md"
+            page.write_text("# Title\n\nOriginal.")
+            stop = Mock()
+            stop.is_set.side_effect = [False, False, False, True]
+            with (patch.multiple(search, CACHE=cache, VECTORS=vectors, _model=None),
+                  patch.dict(sys.modules, {"fastembed": Mock(TextEmbedding=Mock(return_value=model))})):
+                self.assertEqual(search.semantic_scores("question", ["Title\nOriginal."]), [1.])
                 model.embed.reset_mock()
-                with patch.multiple(search, _model=None, _vectors={}):
-                    self.assertEqual(search.semantic_scores("question", ["answer", "another answer"]), [1., 1.])
+
+                def change(*_):
+                    page.write_text("# Title\n\nOriginal.\n\nNew passage.")
+                    stop.wait.side_effect = None
+
+                stop.wait.side_effect = change
+                search.warm_changes(root, stop)
+                model.embed.assert_called_once_with(["Title\nNew passage."], batch_size=8)
+                model.embed.reset_mock()
+                with patch.object(search, "_model", None):
+                    self.assertEqual(search.semantic_scores("question", ["Title\nOriginal.", "Title\nNew passage."]),
+                                     [1., 1.])
                 model.embed.assert_not_called()
+                with patch.object(search, "VECTORS", cache), patch.object(search, "log"):
+                    self.assertEqual(search.semantic_scores("question", ["uncached"]), [1.])
 
     def test_stop(self):
         p = self.start()
