@@ -113,9 +113,50 @@ def related_stores(root, workspace, default_parent, *, write=True):
         except (OSError, ValueError, RuntimeError) as error:
             log(f"could not migrate {store}: {error}")
             continue
-        if workspace in roots and re.fullmatch(r"[A-Za-z0-9_-]+", store.name):
+        if workspace in roots and STORE_NAME.fullmatch(store.name):
             related[store.name] = (store, roots)
     return related
+
+
+STORE_NAME = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def wiki_store(parent, name):
+    """The store `name` under `parent` (normally ~/.lazy-wiki), or None."""
+    store = parent / name
+    if STORE_NAME.fullmatch(name) and not store.is_symlink() and store.is_dir():
+        return store
+    return None
+
+
+def wiki_stores(parent, root):
+    """Current store first, then other local stores sorted by name."""
+    yield "", root
+    try:
+        entries = sorted(parent.iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        if entry != root and (store := wiki_store(parent, entry.name)):
+            yield entry.name, store
+
+
+def recorded_roots(store):
+    """Context roots from metadata.json as recorded, without git calls or writes."""
+    path = store / "metadata.json"
+    if path.is_symlink() or not path.is_file():
+        return ()
+    try:
+        meta = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ()
+    if not isinstance(meta, dict):
+        return ()
+    entries = meta.get("context-roots")
+    roots = [Path(entry) for entry in entries if isinstance(entry, str) and entry] if isinstance(entries, list) else []
+    if isinstance(legacy := meta.get("context-root"), str) and legacy:
+        roots.append(Path(legacy))
+    return tuple(roots)
 
 
 def active_context(roots):

@@ -14,9 +14,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from lazy_wiki import agent, codex_status
+from lazy_wiki import agent, codex_status, search
 from lazy_wiki import server as lazy_wiki
 from lazy_wiki.pages import link_selection, publish
 
@@ -80,6 +80,22 @@ class LazyWiki(unittest.TestCase):
             self.assertEqual(request["parent"], str(topic / "index.md"))
             self.assertNotEqual(cli("resolve", f"generate {topic / 'unlinked.md'}", check=False).returncode, 0)
             self.assertEqual(json.loads(cli("list").stdout), [{"topic": "topic", "title": "A topic"}])
+
+    def test_cli_searches_saved_pages_by_scope(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            for topic, title in (("t", "In t"), ("u", "In u")):
+                (root / topic).mkdir()
+                (root / topic / "index.md").write_text(f"# {title}\n\nA needle here.\n")
+            def search(*args, query="needle", check=True):
+                result = subprocess.run([*CLI, "--root", folder, "search", query, *args], cwd=root,
+                                        capture_output=True, text=True, check=check)
+                return json.loads(result.stdout) if check else result
+            self.assertEqual({r["title"] for r in search()["results"]}, {"In t", "In u"})
+            self.assertEqual(search("--topic", "t")["results"], [{
+                "path": str(root / "t" / "index.md"), "topic": "t", "title": "In t", "snippet": "A needle here."}])
+            self.assertIn("Invalid topic", search("--topic", "../u", check=False).stderr)
+            self.assertIn("Enter a search term", search(query=" \t ", check=False).stderr)
 
     def test_cli_publishes_new_and_edited_drafts(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -344,15 +360,16 @@ for line in sys.stdin:
 
     def test_search_saved_pages(self):
         self.start()
-        (self.root / "t" / "a.md").write_text("# Findable **title**\nA unique **needle** here.\n`LAZY_WIKI_ROOT`\n")
+        (self.root / "t" / "a.md").write_text("# Findable **title**\n\nA unique **needle** here.\n`LAZY_WIKI_ROOT`\n")
         (self.root / "t" / "_notes.md").write_text("# Private notes\nneedle\n")
         code, body = get(self.url + "_search?q=needle")
         self.assertEqual(code, 200)
         self.assertIn("Findable title", body)
         self.assertIn('/t/a.md', body)
+        self.assertIn('<p class="snippet">A unique needle here. LAZY_WIKI_ROOT</p>', body)
         self.assertNotIn("Private notes", body)
         self.assertNotIn("_notes.md", body)
-        self.assertIn("Findable title", get(self.url + "_search?q=unique+needle")[1])
+        self.assertIn("Findable title", get(self.url + "_search?q=needle+unique")[1])
         self.assertIn("Findable title", get(self.url + "_search?q=LAZY_WIKI_ROOT")[1])
 
     def test_search_preserves_code_identifiers_and_matches_soft_line_breaks(self):
@@ -360,6 +377,111 @@ for line in sys.stdin:
         (self.root / "t" / "a.md").write_text("# Use `foo_bar_baz`\nA unique\n**needle** here.\n")
         self.assertIn("Use foo_bar_baz", get(self.url + "_search?q=foo_bar_baz")[1])
         self.assertIn("Use foo_bar_baz", get(self.url + "_search?q=unique+needle")[1])
+
+    def test_search_scopes(self):
+        home = self.enterContext(tempfile.TemporaryDirectory())
+        self.start(env={**ENV, "HOME": home})
+        (self.root / "t" / "a.md").write_text("# In t\nneedle\n")
+        (self.root / "u").mkdir()
+        (self.root / "u" / "b.md").write_text("# In u\nneedle\n")
+        page = get(self.url + "t/a.md")[1]
+        self.assertIn('<option value="topic" selected>', page)
+        self.assertIn('<input type="hidden" name="topic" value="t">', page)
+        topic = get(self.url + "_search?q=needle&scope=topic&topic=t")[1]
+        self.assertIn("In t", topic)
+        self.assertNotIn("In u", topic)
+        self.assertIn('<option value="topic" selected>', topic)  # the next search keeps the scope
+        self.assertIn('<a id="current-topic" href="/t/">T</a>', topic)
+        repo = get(self.url + "_search?q=needle&scope=repo")[1]
+        self.assertIn("In t", repo)
+        self.assertIn("In u", repo)
+        self.assertNotIn('id="current-topic"', repo)
+        for scope in ("repo", "all"):
+            result = get(self.url + f"_search?q=needle&scope={scope}&topic=u")[1]
+            self.assertIn('<a id="current-topic" href="/u/b.md">u</a>', result)
+        missing = get(self.url + "_search?q=needle&scope=topic&topic=missing")[1]
+        self.assertNotIn('id="current-topic"', missing)
+        self.assertEqual(get(self.url + "_search?q=needle&scope=topic&topic=../u")[0], 400)
+        self.assertIn("Enter a search term.", get(self.url + "_search?q=++")[1])
+        self.assertEqual(get(self.url + "_search?q=needle&store=nope")[0], 400)
+
+    def test_search_ranks_semantic_hits_and_centers_snippets(self):
+        long = "filler " * 60 + "the needle sits here " + "tail " * 60
+        self.assertIn("the needle sits here", search.snippet("needle", long))
+        self.assertLessEqual(len(search.snippet("needle", long)), search.SNIPPET + 2)
+        self.assertTrue(search.snippet("needle", "filler " * 60 + "the needle sits here").endswith("needle sits here"))
+        pages = [("exact", "# Exact\n\nneedle\n", "exact"), ("close", "# Close\n\nsynonym\n", "close"),
+                 ("far", "# Far\n\nunrelated\n", "far")]
+        with patch.object(search, "semantic_scores", lambda query, texts: [0.5, 0.9, 0.1]):
+            results, semantic = search.rank("needle", pages)
+        self.assertTrue(semantic)
+        self.assertEqual([item for item, _, _ in results], ["exact", "close", "far"])
+        with patch.object(search, "semantic_scores", lambda query, texts: None):
+            self.assertEqual(search.rank("needle", pages), ([("exact", "Exact", "needle")], False))
+            tied = [("one", "# Test\n\nFirst needle.\n\nSecond needle.", "one")]
+            self.assertEqual(search.rank("needle", tied)[0], [("one", "Test", "First needle.")])
+
+    def test_search_uses_page_content_instead_of_commit_footer(self):
+        prose = "A map connects each page to its children."
+        for footer in ("commit 104eab0", "commit unavailable"):
+            with self.subTest(footer=footer):
+                pages = [("tree", f"# Page tree\n\n{prose}\n\n{footer}\n\n", "tree")]
+                with patch.object(search, "semantic_scores",
+                                  lambda _query, texts: [0.9 if "\ncommit " in text else 0.1 for text in texts]):
+                    self.assertEqual(search.rank("diagram", pages), ([("tree", "Page tree", prose)], True))
+                with patch.object(search, "semantic_scores", return_value=None):
+                    self.assertEqual(search.rank(footer.split()[-1], pages), ([], False))
+
+    def test_search_previews_the_answer_unless_a_passage_matches_the_query(self):
+        answer = "Pages are organized by their same-folder links."
+        detail = "`page_tree` walks the links in document order."
+        markdown = (
+            f"# Page tree\n\n## Answer\n\n{answer}\n\n## Details\n\n{detail}\n\n"
+            "```text\n## Dig deeper\nfenced_identifier\n```\n\n"
+            "## Caveats\n\nCitations reflect the working tree.\n\n"
+            "## Dig deeper\n\n[Topic about marmots](more.md)\n"
+        )
+        pages = [("tree", markdown, "tree")]
+        with patch.object(search, "semantic_scores",
+                          lambda _query, texts: [0.9 if "Citations" in text else 0.1 for text in texts]):
+            self.assertEqual(search.rank("diagram", pages), ([("tree", "Page tree", answer)], True))
+            self.assertEqual(search.rank("page_tree", pages), ([("tree", "Page tree", detail.replace("`", ""))], True))
+        with patch.object(search, "semantic_scores", return_value=None):
+            self.assertEqual(search.rank("marmots", pages), ([], False))
+            self.assertIn("fenced_identifier", search.rank("fenced_identifier", pages)[0][0][2])
+
+    def test_search_falls_back_when_the_model_cannot_initialize(self):
+        pages = [("exact", "# Found\n\nneedle\n", "exact")]
+        backend = Mock()
+        backend.TextEmbedding.side_effect = ValueError("model unavailable")
+        with (patch.dict(sys.modules, {"fastembed": backend}),
+              patch.object(search, "_model", None),
+              patch.object(search, "log") as log):
+            self.assertEqual(search.rank("needle", pages), ([("exact", "Found", "needle")], False))
+            log.assert_called_once_with("semantic search unavailable: model unavailable")
+
+    @unittest.skipUnless(importlib.util.find_spec("numpy"), "optional NumPy is unavailable")
+    def test_search_rebuilds_an_unreadable_vector_cache(self):
+        import numpy as np
+
+        model = Mock()
+        model.embed.side_effect = lambda texts, **_kwargs: (np.array([1., 0.]) for _ in texts)
+        model.query_embed.side_effect = lambda _query: iter([np.array([1., 0.])])
+        with tempfile.TemporaryDirectory() as folder:
+            cache = Path(folder)
+            vectors = cache / "vectors.npz"
+            vectors.write_bytes(b"not an archive")
+            with (patch.multiple(search, CACHE=cache, VECTORS=vectors, _model=None, _vectors={}),
+                  patch.dict(sys.modules, {"fastembed": Mock(TextEmbedding=Mock(return_value=model))}),
+                  patch.object(search, "log")):
+                with patch.object(search.os, "replace", side_effect=OSError("read-only cache")):
+                    self.assertEqual(search.semantic_scores("question", ["answer"]), [1.])
+                self.assertEqual(set(cache.iterdir()), {vectors})
+                self.assertEqual(search.semantic_scores("question", ["another answer"]), [1.])
+                model.embed.reset_mock()
+                with patch.multiple(search, _model=None, _vectors={}):
+                    self.assertEqual(search.semantic_scores("question", ["answer", "another answer"]), [1., 1.])
+                model.embed.assert_not_called()
 
     def test_stop(self):
         p = self.start()
@@ -439,6 +561,10 @@ for line in sys.stdin:
             local = storage / re.sub(r"[^A-Za-z0-9-]", "-", str(main)) / "shared"
             local.mkdir(parents=True)
             (local / "index.md").write_text("# Main index\n")
+            other = storage / "-elsewhere-repo"
+            (other / "notes").mkdir(parents=True)
+            (other / "metadata.json").write_text(json.dumps({"context-roots": [str(base / "elsewhere repo")]}))
+            (other / "notes" / "index.md").write_text("# Elsewhere index\n\nA unique zebra fact.\n[Gone](gone.md)\n")
             env = {**ENV, "HOME": str(storage.parent)}
             for key in ("LAZY_WIKI_ROOT", "XDG_CONFIG_HOME"):
                 env.pop(key, None)
@@ -449,6 +575,29 @@ for line in sys.stdin:
                     route = f"_worktrees/{store.name}/shared/"
                     self.assertIn(f'<a href="/{route}">Worktree index</a>', get(url)[1])
                     self.assertIn("# Main index", get(url + "shared/")[1])
+                    self.assertNotIn("Worktree child", get(url + "_search?q=child&scope=repo")[1])
+                    self.assertIn(f'href="/{route}child.md"', get(url + "_search?q=child&scope=all")[1])
+                    zebra = "_wikis/-elsewhere-repo/notes/"
+                    self.assertNotIn("Elsewhere index", get(url + "_search?q=zebra&scope=repo")[1])
+                    found = get(url + "_search?q=zebra&scope=all")[1]
+                    self.assertIn(f'href="/{zebra}index.md"', found)
+                    self.assertIn("<small>notes (elsewhere repo)</small>", found)
+                    other_page = get(url + zebra)[1]
+                    self.assertIn("# Elsewhere index", other_page)
+                    self.assertNotIn('"token":', other_page)  # read-only: no ask box or edits
+                    self.assertEqual(get(url + zebra + "gone.md")[0], 404)
+                    self.assertEqual(get(url + "_worktrees/-elsewhere-repo/notes/")[0], 404)
+                    self.assertEqual(get(url + f"_wikis/{store.name}/shared/")[0], 404)
+                    scoped = get(url + "_search?q=zebra&scope=repo&store=-elsewhere-repo&topic=notes")[1]
+                    self.assertIn("Elsewhere index", scoped)
+                    self.assertNotIn("Worktree child", get(url + "_search?q=child&scope=repo&store=-elsewhere-repo")[1])
+                    self.assertIn('name="store" value="-elsewhere-repo"', scoped)
+                    self.assertIn(f'<a id="current-topic" href="/{zebra}">Elsewhere index</a>', scoped)
+                    (other / "metadata.json").write_text(json.dumps({"context-roots": "invalid"}))
+                    found = get(url + "_search?q=zebra&scope=all")[1]
+                    self.assertIn("<small>notes (-elsewhere-repo)</small>", found)
+                    cli = json.loads(subprocess.check_output([*CLI, "search", "zebra", "--all"], cwd=main, env=env, text=True))
+                    self.assertEqual(cli["results"][0]["path"], str(other / "notes" / "index.md"))
                     self.assertIn("# Worktree index", get(url + route)[1])
                     self.assertIn(f"Context root <code>{worktree}</code>", get(url + route)[1])
                     child = get(url + route + "child.md")[1]

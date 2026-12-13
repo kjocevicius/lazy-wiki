@@ -2,14 +2,14 @@
 # Install or update lwiki from PyPI, then set up selected agents with `lwiki setup`.
 set -eo pipefail
 
-package=lazy-wiki
+package='lazy-wiki[acp,search]'
 agents=(pi omp claude codex opencode)
 selected=()
 cli_only=false
 
 die() { printf 'lazy-wiki: %s\n' "$*" >&2; exit 1; }
 usage() {
-  printf '%s\n' 'Usage: install.sh [--acp] [--cli-only | --agent NAME ...]' \
+  printf '%s\n' 'Usage: install.sh [--minimal] [--cli-only | --agent NAME ...]' \
     'Agents: pi, omp, claude, codex, opencode. Repeat --agent to select multiple.' \
     'Without a selection flag, a terminal prompts for agents (default: all detected);' \
     'otherwise only the CLI is installed.'
@@ -18,7 +18,7 @@ while (( $# )); do
   case "$1" in
     --agent) [[ $# -ge 2 ]] || die 'Missing name after --agent'; selected+=("$2"); shift ;;
     --cli-only) cli_only=true ;;
-    --acp) package='lazy-wiki[acp]' ;;
+    --minimal) package=lazy-wiki ;;
     -h|--help) usage; exit 0 ;;
     *) die "Unknown option: $1" ;;
   esac

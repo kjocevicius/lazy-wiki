@@ -59,6 +59,11 @@ def build_parser():
     status.add_argument("--pid", type=int, help="require the just-started PID")
     status.add_argument("--wait", type=int, default=0, help="maximum seconds to wait")
     command("resume", page_commands.resume, "locate notes, live servers, and possibly stale pages").add_argument("topic")
+    search = command("search", page_commands.search, "search saved pages (default: this repo's wiki)")
+    search.add_argument("query")
+    scope = search.add_mutually_exclusive_group()
+    scope.add_argument("--topic", help="search only this topic")
+    scope.add_argument("--all", action="store_true", help="search every wiki on this machine")
 
     serve = command("serve", server.serve, "start the local wiki server")
     serve.add_argument("--port", type=int, default=0, help="0 picks a free port")
