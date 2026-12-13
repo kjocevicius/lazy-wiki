@@ -13,11 +13,10 @@ mise run test
 ```
 
 [`mise.toml`](../mise.toml) pins Node.js, Python, and uv. `mise run setup` uses
-`uv.lock` to install Python dependencies (including the optional ACP SDK) into
-`.venv`, and `package-lock.json` to install the OpenCode plugin's JavaScript
-dependency. `mise run test` runs the Python suite with ACP enabled and the
-JavaScript suites. Use `mise exec -- <command>` for other commands that need the
-pinned tools.
+`uv.lock` to install Python dependencies into `.venv`, and `package-lock.json`
+to install the OpenCode plugin's JavaScript dependency. `mise run test` runs the
+Python and JavaScript suites. Use `mise exec -- <command>` for other commands
+that need the pinned tools.
 
 `mise run lint` checks Python with Ruff, JavaScript and TypeScript with Oxlint
 (excluding the vendored `marked.min.js`), and `install.sh` with ShellCheck.
@@ -25,9 +24,7 @@ Run `mise run fix` to apply safe Ruff and Oxlint fixes, then rerun lint to check
 for findings that need manual changes.
 
 `uv run lwiki --help` exercises the editable CLI. `uv build` builds a source
-distribution and wheel. The base CLI has no third-party runtime dependencies;
-install the `acp` extra for standalone generation. Update `uv.lock` when Python
-dependencies change.
+distribution and wheel. Update `uv.lock` when Python dependencies change.
 
 ## Install from a local checkout
 

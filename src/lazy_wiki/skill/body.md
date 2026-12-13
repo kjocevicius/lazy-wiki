@@ -26,7 +26,7 @@ Write page text only to the draft, in one write call. Never echo or summarize it
 
 `lwiki serve` runs from the repo root after writing `index.md`. It serves `<root>` on `127.0.0.1` with a free port; one server per session, all repo topics. Opens `<URL><topic>/` in a terminal browser beside you (herdr: split of your own pane), else the default browser.
 
-Standalone launch (with the optional ACP extra installed): `lwiki serve --acp <agent> --topic <topic>`.
+Standalone launch: `lwiki serve --acp <agent> --topic <topic>`.
 
 Tool `lazy_wiki_start` available (pi/omp extension or OpenCode plugin): call it with the topic; original-chat follow-ups arrive as `LAZYWIKI <request>`. Claude Code: run `lwiki skill claude`. omp without the extension: run `lwiki skill omp`.
 

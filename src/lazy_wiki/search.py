@@ -1,4 +1,4 @@
-"""Rank saved pages for a query: semantic with the optional `search` extra (fastembed), word match otherwise."""
+"""Rank saved pages by semantic similarity and word matches."""
 
 import hashlib
 import os
@@ -113,11 +113,8 @@ def embedder():
     global _model
     if _model is not None:
         return _model
-    try:
-        from fastembed import TextEmbedding
-    except ImportError:
-        _model = False
-        return _model
+    from fastembed import TextEmbedding
+
     try:
         _model = TextEmbedding(MODEL, cache_dir=str(CACHE / "models"))
     except (OSError, RuntimeError, ValueError) as error:

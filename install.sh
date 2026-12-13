@@ -2,14 +2,13 @@
 # Install or update lwiki from PyPI, then set up selected agents with `lwiki setup`.
 set -eo pipefail
 
-package='lazy-wiki[acp,search]'
 agents=(pi omp claude codex opencode)
 selected=()
 cli_only=false
 
 die() { printf 'lazy-wiki: %s\n' "$*" >&2; exit 1; }
 usage() {
-  printf '%s\n' 'Usage: install.sh [--minimal] [--cli-only | --agent NAME ...]' \
+  printf '%s\n' 'Usage: install.sh [--cli-only | --agent NAME ...]' \
     'Agents: pi, omp, claude, codex, opencode. Repeat --agent to select multiple.' \
     'Without a selection flag, a terminal prompts for agents (default: all detected);' \
     'otherwise only the CLI is installed.'
@@ -18,7 +17,6 @@ while (( $# )); do
   case "$1" in
     --agent) [[ $# -ge 2 ]] || die 'Missing name after --agent'; selected+=("$2"); shift ;;
     --cli-only) cli_only=true ;;
-    --minimal) package=lazy-wiki ;;
     -h|--help) usage; exit 0 ;;
     *) die "Unknown option: $1" ;;
   esac
@@ -46,7 +44,7 @@ for name in "${selected[@]}"; do
 done
 command -v uv >/dev/null || die 'Install uv first: https://docs.astral.sh/uv/getting-started/installation/'
 
-uv tool install --upgrade "$package"
+uv tool install --upgrade lazy-wiki
 if [[ ${#selected[@]} -gt 0 ]]; then
   "$(uv tool dir --bin)/lwiki" setup "${selected[@]}" || die 'CLI installed; agent setup failed (see above)'
 fi

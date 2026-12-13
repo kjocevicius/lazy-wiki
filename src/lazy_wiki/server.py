@@ -723,10 +723,7 @@ def open_writer(args):
     command = shlex.split(args.acp_command) if args.acp_command is not None else COMMANDS[args.acp]
     if not command or not shutil.which(command[0]):
         raise ValueError(f"ACP command not found: {command[0] if command else '(empty)'}")
-    try:
-        return Writer(command, args.acp_completion_only), args.acp or args.host or Path(command[0]).name
-    except ImportError as error:
-        raise ValueError("ACP SDK unavailable; rerun the lazy-wiki installer without --minimal or install lazy-wiki[acp]") from error
+    return Writer(command, args.acp_completion_only), args.acp or args.host or Path(command[0]).name
 
 
 def serve(args):
