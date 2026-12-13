@@ -25,18 +25,18 @@ class Installer(unittest.TestCase):
         return subprocess.run(["bash", str(INSTALLER), *args], env=self.env, cwd=self.home, start_new_session=True,
                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10, check=False)
 
-    def test_noninteractive_default_installs_only_the_cli(self):
+    def test_noninteractive_default_installs_extras_without_agent_setup(self):
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.log.read_text().splitlines()
-        self.assertIn("uv tool install --upgrade lazy-wiki", calls)
+        self.assertIn("uv tool install --upgrade lazy-wiki[acp,search]", calls)
         self.assertFalse(any(line.startswith("lwiki ") for line in calls), calls)
 
     def test_selected_agents_are_set_up_by_the_installed_cli(self):
-        result = self.install("--agent", "omp", "--acp")
+        result = self.install("--agent", "omp", "--minimal")
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.log.read_text().splitlines()
-        self.assertIn("uv tool install --upgrade lazy-wiki[acp]", calls)
+        self.assertIn("uv tool install --upgrade lazy-wiki", calls)
         self.assertIn("lwiki setup omp", calls)
 
     def test_invalid_selection_fails_before_installing_anything(self):
