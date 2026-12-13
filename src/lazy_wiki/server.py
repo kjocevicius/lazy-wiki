@@ -36,7 +36,7 @@ from .pages import (
     topic_dirs,
     topic_title,
 )
-from .search import collect, rank
+from .search import collect, rank, warm_changes
 from .wiki_request import PageRequest
 from .wiki_roots import (
     active_context,
@@ -518,7 +518,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400, doc("Search", "Unknown search scope.", topics=True))
         stores = wiki_stores(WIKIS, ROOT) if scope == "all" else [(store_key, info[0])]
         pages, incomplete = collect(stores, topic if scope == "topic" else None) if query else ([], False)
-        results, semantic = rank(query, pages)
+        try:
+            results, semantic = rank(query, pages)
+        except OSError as error:
+            return self.reply(500, doc("Search", str(error), topics=True, store_key=store_key, search=(topic, scope)))
         labels = {key: wiki_label(key) for key in {item[0] for item, _, _ in results} if key}
         items = "".join(
             f'<li><a href="{html.escape(topic_url(key, name) + path.name, quote=True)}">{html.escape(title)}</a> '
@@ -720,10 +723,7 @@ def open_writer(args):
     command = shlex.split(args.acp_command) if args.acp_command is not None else COMMANDS[args.acp]
     if not command or not shutil.which(command[0]):
         raise ValueError(f"ACP command not found: {command[0] if command else '(empty)'}")
-    try:
-        return Writer(command, args.acp_completion_only), args.acp or args.host or Path(command[0]).name
-    except ImportError as error:
-        raise ValueError("ACP SDK unavailable; rerun the lazy-wiki installer without --minimal or install lazy-wiki[acp]") from error
+    return Writer(command, args.acp_completion_only), args.acp or args.host or Path(command[0]).name
 
 
 def serve(args):
@@ -767,9 +767,12 @@ def serve(args):
     log(f"url {URL} root {ROOT} wake {current_wake()} pid {os.getpid()}")
     if not args.no_open:
         open_viewer(URL + (f"{args.topic}/" if args.topic else ""))
+    stop_warming = threading.Event()
+    threading.Thread(target=warm_changes, args=(ROOT, stop_warming), daemon=True).start()
     try:
         srv.serve_forever()
     finally:
+        stop_warming.set()
         try:
             if writer:
                 writer.close()

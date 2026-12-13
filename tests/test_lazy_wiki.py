@@ -1,6 +1,5 @@
 """Runtime and host-session regression tests."""
 
-import importlib.util
 import json
 import os
 import re
@@ -24,6 +23,14 @@ DEPTH = "\n## Details\n1. Evidence.\n\n## Dig deeper\n1. [Why?](stub)\n2. [How?]
 
 CLI = [sys.executable, "-m", "lazy_wiki"]
 ENV = {k: v for k, v in os.environ.items() if k not in ("OMPCODE", "HC_TERMINAL_ID", "CODEX_THREAD_ID", "CLAUDECODE", "OPENCODE")}
+
+
+def offline_cli(immediate_rewake=False):
+    """Run the CLI without downloading an embedding model."""
+    setup = "from lazy_wiki import search; search._model = False; "
+    if immediate_rewake:
+        setup += "from lazy_wiki import server; server.REWAKE_S = 0; "
+    return [sys.executable, "-c", setup + "from lazy_wiki.cli import main; main()"]
 
 
 def get(url):
@@ -88,7 +95,7 @@ class LazyWiki(unittest.TestCase):
                 (root / topic).mkdir()
                 (root / topic / "index.md").write_text(f"# {title}\n\nA needle here.\n")
             def search(*args, query="needle", check=True):
-                result = subprocess.run([*CLI, "--root", folder, "search", query, *args], cwd=root,
+                result = subprocess.run([*offline_cli(), "--root", folder, "search", query, *args], cwd=root,
                                         capture_output=True, text=True, check=check)
                 return json.loads(result.stdout) if check else result
             self.assertEqual({r["title"] for r in search()["results"]}, {"In t", "In u"})
@@ -172,17 +179,6 @@ class LazyWiki(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout)["possibly_stale"], {"index.md": ["source.py"]})
 
-    def test_missing_acp_sdk_explains_the_optional_extra(self):
-        with tempfile.TemporaryDirectory() as root:
-            code = ("import sys; sys.modules['acp'] = None; "
-                    "from lazy_wiki.cli import main; main()")
-            result = subprocess.run([sys.executable, "-c", code, "serve", "--root", root, "--no-open",
-                                     "--acp-command", shlex.quote(sys.executable)], cwd=root, env={**ENV, "PATH": root},
-                                    capture_output=True, text=True, timeout=10, check=False)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("install lazy-wiki[acp]", result.stderr)
-
-    @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
     def test_cli_generates_a_page_with_acp_outside_the_checkout(self):
         with tempfile.TemporaryDirectory() as folder:
             base = Path(folder)
@@ -249,10 +245,7 @@ for line in sys.stdin:
             (self.root / "t" / "index.md").write_text("# T\n[deeper](a.md) [ext](https://x.dev)\n")
         if context_roots:
             (self.root / "metadata.json").write_text(json.dumps({"context-roots": [str(root) for root in context_roots]}))
-        entry = [*CLI, "serve"]
-        if immediate_rewake:
-            entry = [sys.executable, "-c", ("from lazy_wiki import server; server.REWAKE_S = 0; "
-                     "from lazy_wiki.cli import main; main()"), "serve"]
+        entry = [*offline_cli(immediate_rewake), "serve"]
         p = subprocess.Popen([*entry, "--root", self.root, "--no-open", *args], env=env, text=True,
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(p.communicate)  # runs after kill: reaps and closes pipes
@@ -460,28 +453,57 @@ for line in sys.stdin:
             self.assertEqual(search.rank("needle", pages), ([("exact", "Found", "needle")], False))
             log.assert_called_once_with("semantic search unavailable: model unavailable")
 
-    @unittest.skipUnless(importlib.util.find_spec("numpy"), "optional NumPy is unavailable")
-    def test_search_rebuilds_an_unreadable_vector_cache(self):
+    def test_search_reuses_persisted_vectors(self):
         import numpy as np
 
         model = Mock()
-        model.embed.side_effect = lambda texts, **_kwargs: (np.array([1., 0.]) for _ in texts)
-        model.query_embed.side_effect = lambda _query: iter([np.array([1., 0.])])
+        model.embed.side_effect = [[np.array([1., 0.])], [np.array([0., 1.])]]
+        model.query_embed.side_effect = lambda _: iter([np.array([1., 0.])])
+        with tempfile.TemporaryDirectory() as folder, patch.multiple(
+            search, VECTOR_DB=Path(folder) / ".lazy-wiki" / "vectors.sqlite3", _model=model
+        ):
+            self.assertEqual(search.semantic_scores("question", ["first"]), [1.])
+            model.embed.reset_mock()
+            texts = ["second", "first", "second"]
+            self.assertEqual(search.semantic_scores("question", texts), [0., 1., 0.])
+            model.embed.assert_called_once_with(["second"], batch_size=search.BATCH_SIZE)
+
+    def test_warming_embeds_only_changed_passages(self):
+        import numpy as np
+
+        model = Mock()
+        model.embed.side_effect = lambda texts, **kwargs: [np.ones(2) for _ in texts]
         with tempfile.TemporaryDirectory() as folder:
-            cache = Path(folder)
-            vectors = cache / "vectors.npz"
-            vectors.write_bytes(b"not an archive")
-            with (patch.multiple(search, CACHE=cache, VECTORS=vectors, _model=None, _vectors={}),
-                  patch.dict(sys.modules, {"fastembed": Mock(TextEmbedding=Mock(return_value=model))}),
-                  patch.object(search, "log")):
-                with patch.object(search.os, "replace", side_effect=OSError("read-only cache")):
-                    self.assertEqual(search.semantic_scores("question", ["answer"]), [1.])
-                self.assertEqual(set(cache.iterdir()), {vectors})
-                self.assertEqual(search.semantic_scores("question", ["another answer"]), [1.])
+            root = Path(folder)
+            topic = root / "topic"
+            topic.mkdir()
+            page = topic / "page.md"
+            page.write_text("# Title\n\nOriginal.")
+            (topic / "unchanged.md").write_text("# Other\n\nUnchanged.")
+            with patch.multiple(search, VECTOR_DB=root / "vectors.sqlite3", _model=model):
+                search.warm_page(page)
                 model.embed.reset_mock()
-                with patch.multiple(search, _model=None, _vectors={}):
-                    self.assertEqual(search.semantic_scores("question", ["answer", "another answer"]), [1., 1.])
+
+                def polling_steps():
+                    page.write_text("# Title\n\nOriginal.\n\nNew passage.")
+                    yield False  # Scan the edit.
+                    yield True   # Stop polling.
+
+                stop = Mock()
+                stop.wait.side_effect = polling_steps()
+                search.warm_changes(root, stop)
+                model.embed.assert_called_once_with(["Title\nNew passage."], batch_size=search.BATCH_SIZE)
+                model.embed.reset_mock()
+                search.passage_vectors(model, ["Title\nOriginal.", "Title\nNew passage."])
                 model.embed.assert_not_called()
+
+    def test_search_reports_unusable_cache(self):
+        model = Mock()
+        with (tempfile.TemporaryDirectory() as folder,
+              patch.multiple(search, VECTOR_DB=Path(folder), _model=model),
+              self.assertRaisesRegex(OSError, "Could not use search cache")):
+            search.semantic_scores("question", ["uncached"])
+        model.embed.assert_not_called()
 
     def test_stop(self):
         p = self.start()
@@ -568,7 +590,7 @@ for line in sys.stdin:
             env = {**ENV, "HOME": str(storage.parent)}
             for key in ("LAZY_WIKI_ROOT", "XDG_CONFIG_HOME"):
                 env.pop(key, None)
-            with subprocess.Popen([*CLI, "serve", "--no-open"], cwd=main, env=env, text=True,
+            with subprocess.Popen([*offline_cli(), "serve", "--no-open"], cwd=main, env=env, text=True,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
                 try:
                     url = server_url(process)
@@ -596,7 +618,8 @@ for line in sys.stdin:
                     (other / "metadata.json").write_text(json.dumps({"context-roots": "invalid"}))
                     found = get(url + "_search?q=zebra&scope=all")[1]
                     self.assertIn("<small>notes (-elsewhere-repo)</small>", found)
-                    cli = json.loads(subprocess.check_output([*CLI, "search", "zebra", "--all"], cwd=main, env=env, text=True))
+                    cli = json.loads(subprocess.check_output([*offline_cli(), "search", "zebra", "--all"],
+                                                            cwd=main, env=env, text=True))
                     self.assertEqual(cli["results"][0]["path"], str(other / "notes" / "index.md"))
                     self.assertIn("# Worktree index", get(url + route)[1])
                     self.assertIn(f"Context root <code>{worktree}</code>", get(url + route)[1])
@@ -727,7 +750,6 @@ for line in sys.stdin:
                    context_roots=context_roots, root=root)
         return folder
 
-    @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
     def test_acp_home_starts_and_reopens_a_topic(self):
         def post(url, token, question):
             return urllib.request.urlopen(urllib.request.Request(url + "_topic", data=urllib.parse.urlencode(
@@ -774,7 +796,6 @@ for line in sys.stdin:
             self.assertEqual(response.geturl(), self.url + "topic-2/")
         self.assertEqual({p.name for p in self.root.iterdir() if p.is_dir()}, {"t", "topic", "topic-2"})
 
-    @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
     def test_standalone_acp_keeps_one_session_for_followups(self):
         folder = self.start_acp("--notify-stdout", "--agent", "opencode")
         self.assertEqual(json.loads(get(self.url + "_status")[1])["wake"], "acp")
@@ -786,7 +807,6 @@ for line in sys.stdin:
         self.assertEqual((folder / "sessions").read_text(), "new\n")
         self.assertEqual((folder / "calls").read_text(), "prompt\nprompt\n")
 
-    @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
     def test_acp_change_page_keeps_saved_content_until_the_edit_finishes(self):
         folder = self.start_acp()
         page = self.root / "t" / "index.md"
@@ -812,7 +832,6 @@ for line in sys.stdin:
         self.assertEqual(state["state"], "ready", state["error"])
         self.assertIn("This is the answer.", page.read_text())
 
-    @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
     def test_acp_streams_once_and_only_saves_after_success(self):
         folder = self.start_acp("--agent", "omp")
         target = self.root / "t" / "a.md"
@@ -831,7 +850,6 @@ for line in sys.stdin:
                          DEPTH.replace("[Why?](stub)", "[Why?](1-why.md)").replace("[How?](stub)", "[How?](2-how.md)") +
                          "\ncommit " + subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True))
 
-    @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
     def test_acp_runs_in_the_first_available_context_root(self):
         with tempfile.TemporaryDirectory() as folder:
             main = Path(folder).resolve()
@@ -844,7 +862,6 @@ for line in sys.stdin:
             self.wait_for_draft(lambda snapshot: snapshot["state"] == "ready")
             self.assertEqual((agent / "cwd").read_text(), str(main))
 
-    @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
     def test_acp_completion_only_and_interrupted_retry(self):
         folder = self.start_acp("--acp-completion-only")
         code, body = get(self.url + "t/a.md")
@@ -865,7 +882,6 @@ for line in sys.stdin:
         self.assertTrue(target.is_file())
         self.assertEqual((folder / "calls").read_text().splitlines(), ["prompt", "prompt"])
 
-    @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
     def test_acp_rejects_an_incomplete_page(self):
         folder = self.start_acp()
         (folder / "finish").write_text("invalid")
@@ -874,7 +890,6 @@ for line in sys.stdin:
         self.assertIn("wiki format", failure["error"])
         self.assertFalse((self.root / "t" / "a.md").exists())
 
-    @unittest.skipUnless(importlib.util.find_spec("acp"), "optional ACP Python SDK is unavailable")
     def test_acp_permission_requires_a_browser_decision(self):
         folder = self.start_acp()
         (folder / "permission").touch()

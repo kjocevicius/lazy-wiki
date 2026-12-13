@@ -23,7 +23,11 @@ classifiers = [
   "Programming Language :: Python :: 3.13",
   "Topic :: Software Development :: Documentation",
 ]
-dependencies = []
+dependencies = [
+  "agent-client-protocol>=1,<2",
+  "fastembed>=0.4",
+  "numpy",
+]
 
 [project.urls]
 Homepage = "https://github.com/kjocevicius/lazy-wiki"
@@ -32,10 +36,6 @@ Issues = "https://github.com/kjocevicius/lazy-wiki/issues"
 
 [project.scripts]
 lwiki = "lazy_wiki.cli:main"
-
-[project.optional-dependencies]
-acp = ["agent-client-protocol>=1,<2"]
-search = ["fastembed>=0.4"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/lazy_wiki"]

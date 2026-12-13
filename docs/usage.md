@@ -5,6 +5,17 @@
 Follow-ups go to the chat that launched the wiki. If the toolbar says **Manual**,
 paste the displayed `[lazy-wiki] ...` request into that chat.
 
+Codex chat handoff requires `codex queue --resume`. For a persistent foreground
+server and readiness check, run `lwiki skill codex`. If an OpenCode request
+stalls, check the original chat before resubmitting: the request may still be queued.
+
+### Codex status line
+
+Enable **Custom status line** in `/experimental`, restart Codex, then use
+`/statusline` → **Choose a status line provider** → **lazy-wiki server**.
+The footer links to a running wiki in the current workspace. Select the built-in
+provider in `/statusline` to restore the default.
+
 ## Reopen without the original chat
 
 Use a standalone server with an Agent Client Protocol (ACP) adapter to generate
@@ -12,11 +23,7 @@ pages without the original chat. Starting a topic from the browser isn’t avail
 in 0.10.0; use the [agent-chat quickstart](../README.md#quickstart) to start a new
 topic on that release.
 
-Install the CLI (the installer includes ACP support):
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/kjocevicius/lazy-wiki/main/install.sh | bash -s -- --cli-only
-```
+Follow the [CLI-only installation](install.md#cli-only).
 
 Install an adapter from the table below. For Codex, make sure `codex-acp` is
 on your `PATH` and [sign in to Codex](https://developers.openai.com/codex/auth/).
@@ -67,3 +74,10 @@ worktree is gone, the wiki falls back to the first available context and can
 generate pages from that checkout. The toolbar shows the active context path.
 
 Set `LAZY_WIKI_NO_OPEN=1` to keep the server from opening a browser on startup.
+
+## Search
+
+The semantic search model (~70 MB) downloads on first use. While the viewer is
+open, it embeds new and edited pages in its wiki in the background. Search
+fills in missing vectors and reuses them from `~/.lazy-wiki/vectors.sqlite3`.
+If the model cannot load, search matches words only until the next launch.

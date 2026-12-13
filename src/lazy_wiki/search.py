@@ -1,54 +1,73 @@
-"""Rank saved pages for a query: semantic with the optional `search` extra (fastembed), word match otherwise."""
+"""Rank saved pages by semantic similarity and word matches."""
 
 import hashlib
 import os
 import re
+import sqlite3
 import stat
-import tempfile
 import threading
+from contextlib import closing
 from itertools import chain
 from pathlib import Path
-from zipfile import BadZipFile
 
 from .agent import log
 from .pages import FOOTER, NAME, prose_ranges
 
 MODEL = "BAAI/bge-small-en-v1.5"
-CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "lazy-wiki"
-VECTORS = CACHE / f"vectors-{MODEL.replace('/', '_')}.npz"
+MODEL_CACHE_DIR = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "lazy-wiki" / "models"
+BATCH_SIZE = 8
+VECTOR_DB = Path.home() / ".lazy-wiki" / "vectors.sqlite3"
 SNIPPET = 220
 LIMIT = 20
 
-_lock = threading.Lock()  # one model and vector cache per server, shared by request threads
-_model = None  # None: not loaded yet; False: fastembed not installed
-_vectors = {}
+_lock = threading.Lock()  # serialize model use between search and background warming
+_model = None  # None: not loaded yet; False: unavailable
+
+
+def page_files(store, topic=None):
+    """Return regular wiki files and their metadata, plus whether the scan was incomplete."""
+    files = {}
+    incomplete = False
+    try:
+        topics = [store / topic] if topic else sorted(store.iterdir())
+    except OSError:
+        return files, True
+    for folder in topics:
+        try:
+            if not NAME.fullmatch(folder.name) or not stat.S_ISDIR(folder.lstat().st_mode):
+                continue
+            paths = sorted(folder.iterdir())
+        except OSError:
+            incomplete = True
+            continue
+        for path in paths:
+            if path.suffix != ".md" or not NAME.fullmatch(path.stem):
+                continue
+            try:
+                info = path.lstat()
+            except OSError:
+                incomplete = True
+                continue
+            if stat.S_ISREG(info.st_mode):
+                files[path] = info
+    return files, incomplete
 
 
 def collect(stores, topic=None):
-    """Saved pages of `stores` ((key, store dir) pairs), or of one topic. Returns ([(item, raw, stem)], incomplete)."""
+    """Return ([(item, raw markdown, fallback title)], incomplete) for the requested scope."""
     if topic is not None and not NAME.fullmatch(topic):
         raise ValueError(f"Invalid topic: {topic}")
     pages, incomplete = [], False
     for key, store in stores:
-        try:
-            topics = [store / topic] if topic else sorted(store.iterdir())
-        except OSError:
-            incomplete = True
-            continue
-        for topic_dir in topics:
+        files, partial = page_files(store, topic)
+        incomplete |= partial
+        for path in files:
             try:
-                if not stat.S_ISDIR(topic_dir.lstat().st_mode) or not NAME.fullmatch(topic_dir.name):
-                    continue
-                for path in sorted(topic_dir.iterdir()):
-                    if path.suffix != ".md" or not NAME.fullmatch(path.stem):
-                        continue
-                    try:
-                        if stat.S_ISREG(path.lstat().st_mode):
-                            pages.append(((key, topic_dir.name, path), path.read_text(errors="replace"), path.stem))
-                    except OSError:
-                        incomplete = True
+                raw = path.read_text(errors="replace")
             except OSError:
                 incomplete = True
+                continue
+            pages.append(((key, path.parent.name, path), raw, path.stem))
     return pages, incomplete
 
 
@@ -111,31 +130,58 @@ def snippet(query, text):
 
 
 def embedder():
-    global _model, _vectors
+    global _model
     if _model is not None:
         return _model
+    from fastembed import TextEmbedding
+
     try:
-        from fastembed import TextEmbedding
-    except ImportError:
-        _model = False
-        return _model
-    try:
-        _model = TextEmbedding(MODEL, cache_dir=str(CACHE / "models"))
+        _model = TextEmbedding(MODEL, cache_dir=str(MODEL_CACHE_DIR))
     except (OSError, RuntimeError, ValueError) as error:
         log(f"semantic search unavailable: {error}")
         _model = False
-        return _model
 
+    return _model
+
+
+def passage_vectors(model, texts):
     import numpy as np
 
+    keys = [hashlib.sha256(text.encode()).digest() for text in texts]
+    passages = dict(zip(keys, texts))
+    vectors = {}
+
+    VECTOR_DB.parent.mkdir(parents=True, exist_ok=True)
     try:
-        with np.load(VECTORS) as saved:
-            _vectors = dict(zip(saved["keys"].tolist(), saved["vectors"], strict=True))
-    except FileNotFoundError:
-        pass
-    except (BadZipFile, EOFError, KeyError, OSError, TypeError, ValueError) as error:
-        log(f"ignoring unreadable search cache {VECTORS}: {error}")
-    return _model
+        with closing(sqlite3.connect(VECTOR_DB, timeout=1)) as db, db:
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS vectors (
+                    model TEXT,
+                    hash BLOB,
+                    vector BLOB NOT NULL,
+                    PRIMARY KEY (model, hash)
+                ) WITHOUT ROWID
+            """)
+            missing = {}
+            for key, text in passages.items():
+                row = db.execute(
+                    "SELECT vector FROM vectors WHERE model = ? AND hash = ?", (MODEL, key)
+                ).fetchone()
+                if row is None:
+                    missing[key] = text
+                else:
+                    vectors[key] = np.frombuffer(row[0], dtype="<f4")
+            if missing:
+                # Small batches limit padding and peak memory.
+                embedded = model.embed(list(missing.values()), batch_size=BATCH_SIZE)
+                fresh = dict(zip(missing, embedded, strict=True))
+                db.executemany("INSERT OR IGNORE INTO vectors VALUES (?, ?, ?)",
+                               ((MODEL, key, np.asarray(vector, dtype="<f4").tobytes())
+                                for key, vector in fresh.items()))
+                vectors.update(fresh)
+    except sqlite3.Error as error:
+        raise OSError(f"Could not use search cache {VECTOR_DB}: {error}") from error
+    return [vectors[key] for key in keys]
 
 
 def semantic_scores(query, texts):
@@ -144,23 +190,44 @@ def semantic_scores(query, texts):
         model = embedder()
         if not model:
             return None
-        import numpy as np
-        keys = [hashlib.sha256(text.encode()).hexdigest() for text in texts]
-        missing = {key: text for key, text in zip(keys, texts) if key not in _vectors}
-        if missing:
-            # Small batches pad less: 8 used 0.5 GB and 10 s on 343 paragraphs; the default 256 used 6 GB and 20 s.
-            _vectors.update(zip(missing, model.embed(list(missing.values()), batch_size=8)))
-            # shortcut: last writer wins and old entries stay cached; merge or prune if rebuilds become costly.
-            try:
-                CACHE.mkdir(parents=True, exist_ok=True)
-                with tempfile.TemporaryDirectory(dir=CACHE) as folder:
-                    staged = Path(folder) / VECTORS.name
-                    np.savez(staged, keys=list(_vectors), vectors=list(_vectors.values()))
-                    os.replace(staged, VECTORS)
-            except OSError as error:
-                log(f"could not save search cache {VECTORS}: {error}")
+        vectors = passage_vectors(model, texts)
         query_vector = next(model.query_embed(query))
-        return [float(_vectors[key] @ query_vector) for key in keys]
+        return [float(vector @ query_vector) for vector in vectors]
+
+
+def passage_texts(title, paragraphs):
+    return [f"{title}\n{paragraph}" for paragraph in paragraphs]
+
+
+def page_revisions(root):
+    files, _ = page_files(root)
+    return {path: (info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size)
+            for path, info in files.items()}
+
+
+def warm_page(path):
+    """Return False if the model is unavailable and polling should stop."""
+    try:
+        title, paragraphs, _ = page_parts(path.read_text(errors="replace"), path.stem)
+        with _lock:
+            model = embedder()
+            if not model:
+                return False
+            passage_vectors(model, passage_texts(title, paragraphs))
+    except (OSError, RuntimeError, ValueError) as error:
+        log(f"could not warm search cache for {path}: {error}")
+    return True
+
+
+def warm_changes(root, stop):
+    """Warm new and changed pages in the active wiki. Search fills other cache misses."""
+    previous = page_revisions(root)
+    while not stop.wait(2):
+        current = page_revisions(root)
+        for path, revision in current.items():
+            if previous.get(path) != revision and not warm_page(path):
+                return
+        previous = current
 
 
 def rank(query, pages):
@@ -170,7 +237,7 @@ def rank(query, pages):
     phrase = normalized(query)
     words = set(re.findall(r"\w+", phrase))
     parsed = [(item, *page_parts(raw, fallback)) for item, raw, fallback in pages]
-    texts = [f"{title}\n{paragraph}" for _, title, paragraphs, _ in parsed for paragraph in paragraphs]
+    texts = [text for _, title, paragraphs, _ in parsed for text in passage_texts(title, paragraphs)]
     semantic = semantic_scores(query, texts)
     scores = iter(semantic) if semantic is not None else None
     best = []
