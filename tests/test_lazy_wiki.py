@@ -22,10 +22,15 @@ from lazy_wiki.pages import link_selection, publish
 DEPTH = "\n## Details\n1. Evidence.\n\n## Dig deeper\n1. [Why?](stub)\n2. [How?](stub)\n"
 
 CLI = [sys.executable, "-m", "lazy_wiki"]
-# Search integration tests exercise the offline path without downloading a model.
-NO_MODEL = "from lazy_wiki import search; search._model = False; "
-OFFLINE_CLI = [sys.executable, "-c", NO_MODEL + "from lazy_wiki.cli import main; main()"]
 ENV = {k: v for k, v in os.environ.items() if k not in ("OMPCODE", "HC_TERMINAL_ID", "CODEX_THREAD_ID", "CLAUDECODE", "OPENCODE")}
+
+
+def offline_cli(immediate_rewake=False):
+    """Run the CLI without downloading an embedding model."""
+    setup = "from lazy_wiki import search; search._model = False; "
+    if immediate_rewake:
+        setup += "from lazy_wiki import server; server.REWAKE_S = 0; "
+    return [sys.executable, "-c", setup + "from lazy_wiki.cli import main; main()"]
 
 
 def get(url):
@@ -90,7 +95,7 @@ class LazyWiki(unittest.TestCase):
                 (root / topic).mkdir()
                 (root / topic / "index.md").write_text(f"# {title}\n\nA needle here.\n")
             def search(*args, query="needle", check=True):
-                result = subprocess.run([*OFFLINE_CLI, "--root", folder, "search", query, *args], cwd=root,
+                result = subprocess.run([*offline_cli(), "--root", folder, "search", query, *args], cwd=root,
                                         capture_output=True, text=True, check=check)
                 return json.loads(result.stdout) if check else result
             self.assertEqual({r["title"] for r in search()["results"]}, {"In t", "In u"})
@@ -240,10 +245,7 @@ for line in sys.stdin:
             (self.root / "t" / "index.md").write_text("# T\n[deeper](a.md) [ext](https://x.dev)\n")
         if context_roots:
             (self.root / "metadata.json").write_text(json.dumps({"context-roots": [str(root) for root in context_roots]}))
-        entry = [*OFFLINE_CLI, "serve"]
-        if immediate_rewake:
-            entry = [sys.executable, "-c", (NO_MODEL + "from lazy_wiki import server; server.REWAKE_S = 0; "
-                     "from lazy_wiki.cli import main; main()"), "serve"]
+        entry = [*offline_cli(immediate_rewake), "serve"]
         p = subprocess.Popen([*entry, "--root", self.root, "--no-open", *args], env=env, text=True,
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(p.communicate)  # runs after kill: reaps and closes pipes
@@ -451,43 +453,57 @@ for line in sys.stdin:
             self.assertEqual(search.rank("needle", pages), ([("exact", "Found", "needle")], False))
             log.assert_called_once_with("semantic search unavailable: model unavailable")
 
-    def test_search_persists_vectors_and_warms_changed_pages(self):
+    def test_search_reuses_persisted_vectors(self):
         import numpy as np
 
         model = Mock()
-        model.embed.side_effect = lambda texts, **_kwargs: (np.array([1., 0.]) for _ in texts)
-        model.query_embed.side_effect = lambda _query: iter([np.array([1., 0.])])
+        model.embed.side_effect = [[np.array([1., 0.])], [np.array([0., 1.])]]
+        model.query_embed.side_effect = lambda _: iter([np.array([1., 0.])])
+        with tempfile.TemporaryDirectory() as folder, patch.multiple(
+            search, VECTOR_DB=Path(folder) / ".lazy-wiki" / "vectors.sqlite3", _model=model
+        ):
+            self.assertEqual(search.semantic_scores("question", ["first"]), [1.])
+            model.embed.reset_mock()
+            texts = ["second", "first", "second"]
+            self.assertEqual(search.semantic_scores("question", texts), [0., 1., 0.])
+            model.embed.assert_called_once_with(["second"], batch_size=search.BATCH_SIZE)
+
+    def test_warming_embeds_only_changed_passages(self):
+        import numpy as np
+
+        model = Mock()
+        model.embed.side_effect = lambda texts, **kwargs: [np.ones(2) for _ in texts]
         with tempfile.TemporaryDirectory() as folder:
-            cache = Path(folder)
-            vectors = cache / ".lazy-wiki" / "vectors.sqlite3"
-            root = cache / "wiki"
+            root = Path(folder)
             topic = root / "topic"
-            topic.mkdir(parents=True)
+            topic.mkdir()
             page = topic / "page.md"
             page.write_text("# Title\n\nOriginal.")
-            stop = Mock()
-            stop.is_set.side_effect = [False, False, False, True]
-            with (patch.multiple(search, VECTORS=vectors, _model=None),
-                  patch.dict(sys.modules, {"fastembed": Mock(TextEmbedding=Mock(return_value=model))})):
-                self.assertEqual(search.semantic_scores("question", ["Title\nOriginal."]), [1.])
+            (topic / "unchanged.md").write_text("# Other\n\nUnchanged.")
+            with patch.multiple(search, VECTOR_DB=root / "vectors.sqlite3", _model=model):
+                search.warm_page(page)
                 model.embed.reset_mock()
 
-                def change(*_):
+                def polling_steps():
                     page.write_text("# Title\n\nOriginal.\n\nNew passage.")
-                    stop.wait.side_effect = None
+                    yield False  # Scan the edit.
+                    yield True   # Stop polling.
 
-                stop.wait.side_effect = change
+                stop = Mock()
+                stop.wait.side_effect = polling_steps()
                 search.warm_changes(root, stop)
-                model.embed.assert_called_once_with(["Title\nNew passage."], batch_size=8)
+                model.embed.assert_called_once_with(["Title\nNew passage."], batch_size=search.BATCH_SIZE)
                 model.embed.reset_mock()
-                with patch.object(search, "_model", None):
-                    self.assertEqual(search.semantic_scores("question", ["Title\nOriginal.", "Title\nNew passage."]),
-                                     [1., 1.])
+                search.passage_vectors(model, ["Title\nOriginal.", "Title\nNew passage."])
                 model.embed.assert_not_called()
-                with (patch.object(search, "VECTORS", cache),
-                      self.assertRaisesRegex(OSError, "Could not use search cache")):
-                    search.semantic_scores("question", ["uncached"])
-                model.embed.assert_not_called()
+
+    def test_search_reports_unusable_cache(self):
+        model = Mock()
+        with (tempfile.TemporaryDirectory() as folder,
+              patch.multiple(search, VECTOR_DB=Path(folder), _model=model),
+              self.assertRaisesRegex(OSError, "Could not use search cache")):
+            search.semantic_scores("question", ["uncached"])
+        model.embed.assert_not_called()
 
     def test_stop(self):
         p = self.start()
@@ -574,7 +590,7 @@ for line in sys.stdin:
             env = {**ENV, "HOME": str(storage.parent)}
             for key in ("LAZY_WIKI_ROOT", "XDG_CONFIG_HOME"):
                 env.pop(key, None)
-            with subprocess.Popen([*OFFLINE_CLI, "serve", "--no-open"], cwd=main, env=env, text=True,
+            with subprocess.Popen([*offline_cli(), "serve", "--no-open"], cwd=main, env=env, text=True,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
                 try:
                     url = server_url(process)
@@ -602,7 +618,7 @@ for line in sys.stdin:
                     (other / "metadata.json").write_text(json.dumps({"context-roots": "invalid"}))
                     found = get(url + "_search?q=zebra&scope=all")[1]
                     self.assertIn("<small>notes (-elsewhere-repo)</small>", found)
-                    cli = json.loads(subprocess.check_output([*OFFLINE_CLI, "search", "zebra", "--all"],
+                    cli = json.loads(subprocess.check_output([*offline_cli(), "search", "zebra", "--all"],
                                                             cwd=main, env=env, text=True))
                     self.assertEqual(cli["results"][0]["path"], str(other / "notes" / "index.md"))
                     self.assertIn("# Worktree index", get(url + route)[1])
