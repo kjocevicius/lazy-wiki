@@ -174,7 +174,11 @@ def page_revision(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def publish(path, markdown, *, commit="unavailable", revision=None):
+UNREADABLE = ("no ## Answer section", "empty Answer", "page must start with a title")
+
+
+def publish(path, markdown, *, commit="unavailable", revision=None, strict=True):
+    """strict=False keeps a readable page despite format issues; the viewer's banner offers a Fix."""
     if path.resolve() != path:
         raise ValueError("The wiki page path changed during generation.")
     if revision is None and path.exists():
@@ -200,7 +204,10 @@ def publish(path, markdown, *, commit="unavailable", revision=None):
         if i == len(lines) - 1 and FOOTER.fullmatch(line):
             lines.pop()
     result = "\n".join(lines).rstrip() + f"\n\ncommit {commit}\n"
-    if issues := lint(result, published=True, initial=revision is None):
+    issues = lint(result, published=True, initial=revision is None)
+    if not strict:
+        issues = [issue for issue in issues if issue in UNREADABLE]
+    if issues:
         raise ValueError("Page does not follow the wiki format: " + "; ".join(issues))
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as file:
         staged = type(path)(file.name)

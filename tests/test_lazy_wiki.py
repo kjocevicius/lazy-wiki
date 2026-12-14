@@ -17,7 +17,7 @@ from unittest.mock import Mock, patch
 
 from lazy_wiki import agent, codex_status, search
 from lazy_wiki import server as lazy_wiki
-from lazy_wiki.pages import link_selection, publish
+from lazy_wiki.pages import link_selection, lint, publish
 
 DEPTH = "\n## Details\n1. Evidence.\n\n## Dig deeper\n1. [Why?](stub)\n2. [How?](stub)\n"
 
@@ -148,6 +148,17 @@ class LazyWiki(unittest.TestCase):
                 publish(target, "# Title\n## Details\n1. Evidence.\n## Answer\nAn answer.\n"
                                 "## Dig deeper\n1. [Why?](stub)\n2. [How?](stub)")
             self.assertFalse(target.exists())
+
+    def test_lenient_publisher_keeps_an_over_limit_page(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder).resolve() / "index.md"
+            page = "# Title\n\n## Answer\n" + "Line.\n" * 6 + "\n## Dig deeper\n- Just text\n"
+            with self.assertRaisesRegex(ValueError, "Answer: 6 lines"):
+                publish(target, page)
+            self.assertFalse(target.exists())
+            self.assertTrue(publish(target, page, commit="1234567", strict=False))
+            self.assertIn("Line.\n" * 6, target.read_text())
+            self.assertIn("Answer: 6 lines (max 5)", lint(target.read_text()))
 
     def test_status_returns_the_ready_topic_url_and_wake_mode(self):
         p = self.start("--notify-stdout")
@@ -687,6 +698,44 @@ for line in sys.stdin:
         self.assertEqual(p.wait(timeout=5), 0)
 
     def start_acp(self, *args, context_roots=None, root=None):
+        folder, script = self.fake_acp_agent()
+        self.start("--acp-command", shlex.join([sys.executable, str(script)]), *args,
+                   context_roots=context_roots, root=root)
+        return folder
+
+    def test_manual_server_switches_to_an_installed_acp_agent(self):
+        folder, script = self.fake_acp_agent()
+        bin_dir = folder / "bin"
+        bin_dir.mkdir()
+        adapter = bin_dir / "pi-acp"
+        adapter.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(script))}\n")
+        adapter.chmod(0o755)
+        self.start(env={**ENV, "PATH": f"{bin_dir}{os.pathsep}{ENV['PATH']}"})
+        home = get(self.url)[1]
+        self.assertIn('<option value="pi">Pi</option>', home)
+        token = re.search(r'name="token" value="([^"]+)"', home)[1]
+        code, waiting = get(self.url + "t/a.md")  # a chat request is now pending
+        self.assertEqual(code, 202)
+        self.assertIn('<input type="hidden" name="next" value="/t/a.md">', waiting)
+
+        def pick(agent, back):
+            data = urllib.parse.urlencode({"token": token, "agent": agent, "next": back}).encode()
+            return urllib.request.urlopen(urllib.request.Request(self.url + "_acp", data=data))
+
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            pick("missing", "/")
+        self.assertEqual(error.exception.code, 400)
+        error.exception.close()
+        folder.joinpath("finish").write_text("end_turn")
+        with pick("pi", "//evil.example/") as response:  # never redirects off the server
+            self.assertEqual(response.geturl(), self.url)
+            self.assertIn('id="topic-start"', response.read().decode())
+        self.assertEqual(get(self.url + "t/a.md")[0], 202)
+        self.wait_for_draft(lambda snapshot: snapshot["state"] == "ready")
+        self.assertIn("This is the answer.", (self.root / "t" / "a.md").read_text())
+        self.assertIn(">Pi - ACP</span>", get(self.url + "t/a.md")[1])
+
+    def fake_acp_agent(self):
         agent_dir = tempfile.TemporaryDirectory()
         self.addCleanup(agent_dir.cleanup)
         folder = Path(agent_dir.name)
@@ -746,9 +795,7 @@ for line in sys.stdin:
         result = {"stopReason": "end_turn" if stop == "invalid" else stop}
     print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
 """)
-        self.start("--acp-command", shlex.join([sys.executable, str(script)]), *args,
-                   context_roots=context_roots, root=root)
-        return folder
+        return folder, script
 
     def test_acp_home_starts_and_reopens_a_topic(self):
         def post(url, token, question):

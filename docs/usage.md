@@ -38,8 +38,10 @@ click **Ask** to create a topic. Open an unwritten **Dig deeper** link to genera
 the next page.
 To reopen a saved topic directly, add `--topic my-topic`. If the server stops
 before saving the first page, reopen that topic with ACP to resume the question.
-Run `lwiki serve` without an ACP adapter to browse saved topics without generating
-new ones from the home. Use `lwiki status` to check a running server.
+Run `lwiki serve` without an ACP adapter to browse saved topics. The home page and
+pages waiting to be written then offer the adapters found on your `PATH`: pick one
+and click **Start** to generate pages with it for the rest of the session.
+Use `lwiki status` to check a running server.
 
 | `--acp` value | Command on `PATH` |
 | --- | --- |
