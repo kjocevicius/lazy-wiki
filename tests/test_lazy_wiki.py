@@ -127,8 +127,10 @@ class LazyWiki(unittest.TestCase):
             self.assertIn("A newer answer.", page.read_text())
             edit = cli("resolve", "--edit", request)
             edited = Path(edit["draft"])
-            edited.write_text(edited.read_text().replace("A newer answer.", "Edited answer."))
-            self.assertTrue(cli("publish", page, edited, "--revision", edit["revision"])["published"])
+            edited.write_text(edited.read_text().replace("A newer answer.", "Edited answer.\n" * 6))
+            saved = cli("publish", page, edited, "--revision", edit["revision"])
+            self.assertTrue(saved["published"])
+            self.assertEqual(saved["warnings"], ["Answer: 6 lines (max 5)"])
             self.assertIn("Edited answer.", page.read_text())
 
     def test_publisher_stamps_commit_and_allocates_distinct_stub_names(self):
@@ -149,12 +151,13 @@ class LazyWiki(unittest.TestCase):
                                 "## Dig deeper\n1. [Why?](stub)\n2. [How?](stub)")
             self.assertFalse(target.exists())
 
-    def test_lenient_publisher_keeps_an_over_limit_page(self):
+    def test_publisher_keeps_an_over_limit_page_but_lenient_mode_alone_skips_structure(self):
         with tempfile.TemporaryDirectory() as folder:
             target = Path(folder).resolve() / "index.md"
             page = "# Title\n\n## Answer\n" + "Line.\n" * 6 + "\n## Dig deeper\n- Just text\n"
-            with self.assertRaisesRegex(ValueError, "Answer: 6 lines"):
+            with self.assertRaisesRegex(ValueError, "Dig deeper") as rejected:
                 publish(target, page)
+            self.assertNotIn("Answer: 6 lines", str(rejected.exception))
             self.assertFalse(target.exists())
             self.assertTrue(publish(target, page, commit="1234567", strict=False))
             self.assertIn("Line.\n" * 6, target.read_text())

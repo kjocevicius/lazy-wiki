@@ -178,7 +178,7 @@ UNREADABLE = ("no ## Answer section", "empty Answer", "page must start with a ti
 
 
 def publish(path, markdown, *, commit="unavailable", revision=None, strict=True):
-    """strict=False keeps a readable page despite format issues; the viewer's banner offers a Fix."""
+    """Length limits never block (the viewer's banner offers a Fix); strict=False also keeps any readable page."""
     if path.resolve() != path:
         raise ValueError("The wiki page path changed during generation.")
     if revision is None and path.exists():
@@ -204,7 +204,8 @@ def publish(path, markdown, *, commit="unavailable", revision=None, strict=True)
         if i == len(lines) - 1 and FOOTER.fullmatch(line):
             lines.pop()
     result = "\n".join(lines).rstrip() + f"\n\ncommit {commit}\n"
-    issues = lint(result, published=True, initial=revision is None)
+    soft = set(lint(result)) - set(UNREADABLE)  # line-count limits: the viewer warns, publishing doesn't reject
+    issues = [i for i in lint(result, published=True, initial=revision is None) if i not in soft]
     if not strict:
         issues = [issue for issue in issues if issue in UNREADABLE]
     if issues:

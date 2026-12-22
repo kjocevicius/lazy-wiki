@@ -9,4 +9,4 @@ Write the answer first, then include only evidence that changes what the reader 
 5. Optional `## Caveats`: up to four lines of inconsistencies, surprises, or unknowns, each tagged `(confirmed)` or `(inferred)`.
 6. `## Dig deeper`: two to four numbered links on a new page. Write `[<question>](stub)` to let the publisher allocate a same-topic Markdown filename. Keep existing same-topic links when editing a page.
 
-At most 15 text lines outside fenced blocks and Dig deeper. Aim for sentences of at most 20 words; fragments are fine. Omit the commit footer in new drafts: the publisher adds it.
+Aim for at most 15 text lines outside fenced blocks and Dig deeper. Line counts are targets, not hard limits: an over-limit page still publishes, with a warning. When text runs long, carry the flow in a diagram rather than cutting it into cryptic fragments; fenced blocks don't count. Aim for sentences of at most 20 words. Omit the commit footer in new drafts: the publisher adds it.
