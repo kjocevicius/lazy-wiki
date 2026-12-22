@@ -18,7 +18,7 @@ Run the commands below from the repository root. Page commands return JSON and s
 
 ## 2. Page format
 
-Run `lwiki page-format` before drafting. Put the answer first, keep supporting evidence terse, and turn worthwhile extras into `Dig deeper` questions. Publish with the CLI; it checks the draft, allocates stub names, and stamps the research commit. If validation fails, fix the reported issues in the draft and retry.
+Run `lwiki page-format` before drafting. Put the answer first, keep supporting evidence terse, and turn worthwhile extras into `Dig deeper` questions. Publish with the CLI; it checks the draft, allocates stub names, and stamps the research commit. If validation fails, fix the reported issues in the draft and retry. Length `warnings` don't block: trim only if nothing the reader needs is lost, or move the flow into a diagram.
 
 Write page text only to the draft, in one write call. Never echo or summarize it in chat. Don't re-read a draft you just wrote unless needed to fix a validation error. For changes, edit only the affected lines.
 

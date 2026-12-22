@@ -14,6 +14,7 @@ from pathlib import Path
 from .pages import (
     FOOTER,
     checked_page,
+    lint,
     page_revision,
     publish,
     stub_source,
@@ -151,7 +152,7 @@ def publish_draft(root, workspace, args):
                     revision=args.revision)
     if draft.parent == path.parent and re.fullmatch(rf"\.{re.escape(path.stem)}\.draft-[a-f0-9]{{16}}\.md", draft.name):
         draft.unlink(missing_ok=True)
-    return {"path": path, "published": saved}
+    return {"path": path, "published": saved, "warnings": lint(path.read_text()) if saved else []}
 
 
 @json_command
