@@ -216,6 +216,18 @@ def connection_indicator():
     return f'<span id="connection" title="{html.escape(detail)}">{html.escape(label)}</span>'
 
 
+def acp_picker(back):
+    """Without --acp: offer the installed ACP agents, so the browser can start generating pages."""
+    names = [name for name, command in COMMANDS.items() if shutil.which(command[0])]
+    if not names:
+        return ""
+    options = "".join(f'<option value="{name}">{html.escape(AGENT_NAMES[name])}</option>' for name in names)
+    return (f'<form id="acp-start" method="post" action="/_acp"><input type="hidden" name="token" value="{TOKEN}">'
+            f'<input type="hidden" name="next" value="{html.escape(back, quote=True)}">'
+            '<label for="acp-agent">Or generate pages here with an ACP agent:</label> '
+            f'<select id="acp-agent" name="agent">{options}</select> <button>Start</button></form>')
+
+
 def store_info(key):
     """(store, context roots) for a URL store key: "" is ROOT, then worktree wikis, then any other local wiki."""
     if not key:
@@ -353,6 +365,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.act(form)
         if self.path == "/_topic":
             return self.create_topic(form)
+        if self.path == "/_acp":
+            return self.start_acp(form)
         if self.path == "/_permission" and writer:
             path = self.action_path(form)
             if path is None:
@@ -378,6 +392,23 @@ class Handler(BaseHTTPRequestHandler):
         log("stopped from the browser")
         self.reply(200, doc("stopped", "lazy-wiki server stopped. You can close this pane."))
         threading.Thread(target=self.server.shutdown).start()  # shutdown() blocks until serve_forever returns
+
+    def start_acp(self, form):
+        global writer, adapter_name
+        name = form.get("agent", "")
+        if name not in COMMANDS or not shutil.which(COMMANDS[name][0]):
+            return self.reply(400, doc("ACP agent", "That ACP agent is not installed.", topics=True))
+        with lock:
+            if writer is None:
+                writer, adapter_name = Writer(COMMANDS[name]), AGENT_NAMES[name]
+                # Requests sent to the chat would block ACP; the next visit to a waiting page regenerates them.
+                pending.clear()
+                drafts.clear()
+                log(f"wake acp via {name}")
+        back = form.get("next", "")
+        if not back.startswith("/") or back[1:2] in ("/", "\\"):  # local paths only, never another site
+            back = "/"
+        self.reply(303, "", [("Location", back)])
 
     def create_topic(self, form):
         if not (writer and store_writable("", CONTEXT_ROOTS)):
@@ -620,7 +651,8 @@ class Handler(BaseHTTPRequestHandler):
                 "omp": "/skill:lazy-wiki",
             }.get(agent_name)
             invocation = f'<code>{command}</code> {example}' if command else "Use lazy-wiki to explain how this repository is organized."
-            intro = f"<p>To start a new topic, send this to {host} in chat:</p><blockquote>{invocation}</blockquote>"
+            intro = (f"<p>To start a new topic, send this to {host} in chat:</p><blockquote>{invocation}</blockquote>"
+                     + acp_picker("/"))
 
         def item(path, key="", workspace=None):
             url = topic_url(key, path.name)
@@ -680,7 +712,8 @@ class Handler(BaseHTTPRequestHandler):
                 else f"Requested from the agent {int(time.monotonic() - since)} s ago. "
                      f"Re-sent every {REWAKE_S // 60} min; if nothing comes, copy the request and paste it into the agent chat.")
         copy = COPY.format(label="Copy request", text=html.escape(message))
-        content = (f'<main class="waiting">{waiting_heading(request)}<p>{hint}</p>{copy}'
+        picker = acp_picker(topic_url(store_key, path.parent.name) + path.name)
+        content = (f'<main class="waiting">{waiting_heading(request)}<p>{hint}</p>{copy}{picker}'
                    '<p>This page checks every 3 s and reloads when the page is ready.</p></main>')
         self.reply(202, doc("Generating page", "", refresh=True, markdown=True, content=content,
                             nav=nav(path.parent, page), page=path, store_key=store_key))

@@ -199,7 +199,8 @@ class Writer:
                     markdown = client.markdown[match.start():]
             finally:
                 client.begin_turn(None, None)
-            publish(request.path, markdown, commit=commit, revision=revision)
+            # The ACP turn is over and can't retry, so keep an off-format page rather than lose it.
+            publish(request.path, markdown, commit=commit, revision=revision, strict=False)
 
     async def close_session(self, session):
         stack, _, _, process = session
