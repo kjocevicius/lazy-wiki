@@ -3,6 +3,7 @@ import {test} from "node:test";
 import {mkdtemp, mkdir, writeFile, rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {setImmediate} from "node:timers/promises";
 import {createQueue} from "../extensions/opencode-core.mjs";
 import plugin from "../extensions/opencode.mjs";
 
@@ -92,7 +93,8 @@ test("repeated generation requests for the same page are coalesced", async () =>
   queue.close();
 });
 
-test("another request does not race the accepted turn before an idle event", async () => {
+test("another request does not race the accepted turn before an idle event", async (t) => {
+  t.mock.timers.enable({apis: ["setTimeout"]});
   const sent = [];
   const client = {session: {
     status: async () => ({data: {}}),
@@ -102,14 +104,16 @@ test("another request does not race the accepted turn before an idle event", asy
   await queue.enqueue("session-1", "generate first.md");
   await queue.enqueue("session-1", "generate second.md");
   assert.equal(sent.length, 1);
-  await new Promise(resolve => setTimeout(resolve, 2100));
+  t.mock.timers.runAll();
+  await setImmediate();
   assert.equal(sent.length, 1, "timer must not bypass the idle event");
   await queue.idle("session-1");
   assert.equal(sent.length, 2);
   queue.close();
 });
 
-test("an idle event received before prompt acceptance does not stall the queue", async () => {
+test("an idle event received before prompt acceptance does not stall the queue", async (t) => {
+  t.mock.timers.enable({apis: ["setTimeout"]});
   let release;
   let first = true;
   const sent = [];
@@ -123,12 +127,13 @@ test("an idle event received before prompt acceptance does not stall the queue",
   }};
   const queue = createQueue(client, "/workspace");
   const pending = queue.enqueue("session-1", "generate first.md");
-  await new Promise(resolve => setImmediate(resolve));
+  await setImmediate();
   await queue.enqueue("session-1", "generate second.md");
   await queue.idle("session-1");
   release({});
   await pending;
-  await new Promise(resolve => setTimeout(resolve, 2100));
+  t.mock.timers.runAll();
+  await setImmediate();
   assert.equal(sent.length, 2);
   queue.close();
 });
