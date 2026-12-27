@@ -779,12 +779,21 @@ for line in sys.stdin:
             decision = json.loads(sys.stdin.readline())
             assert decision["result"]["outcome"]["optionId"] == "once", decision
         staged = re.search(r"Write the complete Markdown to (.+)\. Leave the wiki", prompt)
-        def chunk(text):
+        def chunk(text, message_id=None):
             payload = {"sessionId": "test", "update": {"sessionUpdate": "agent_message_chunk",
                        "content": {"type": "text", "text": text}}}
+            if message_id is not None:
+                payload["update"]["messageId"] = message_id
             print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": payload}), flush=True)
+        codex_progress = (folder / "codex-progress").exists()
         if not staged:
-            chunk("# A")
+            if codex_progress:
+                chunk("I will check the ", "progress")
+                chunk("# heading rules.", "progress")
+                chunk("#", "page")
+                chunk(" A", "page")
+            else:
+                chunk("# A")
         deadline = time.monotonic() + 10
         while not (folder / "finish").exists() and time.monotonic() < deadline:
             time.sleep(0.01)
@@ -794,7 +803,7 @@ for line in sys.stdin:
             if staged:
                 Path(staged[1]).write_text(page)
             else:
-                chunk(page[3:])
+                chunk(page[3:], "page" if codex_progress else None)
         result = {"stopReason": "end_turn" if stop == "invalid" else stop}
     print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
 """)
@@ -883,15 +892,17 @@ for line in sys.stdin:
         self.assertIn("This is the answer.", page.read_text())
 
     def test_acp_streams_once_and_only_saves_after_success(self):
-        folder = self.start_acp("--agent", "omp")
+        folder = self.start_acp("--agent", "codex")
+        (folder / "codex-progress").touch()
         target = self.root / "t" / "a.md"
         for _ in range(2):
             code, body = get(self.url + "t/a.md")
             self.assertEqual(code, 202)
-            self.assertIn('title="Draft streaming">omp - ACP</span>', body)
+            self.assertIn('title="Draft streaming">Codex - ACP</span>', body)
             self.assertIn('<a id="current-topic" href="/t/">T</a>', body)
             self.assertIn('<h1 class="pending-question">deeper</h1>', body)
-        self.wait_for_draft(lambda snapshot: snapshot["draft"] == "# A")
+        draft = self.wait_for_draft(lambda snapshot: snapshot["draft"] != "")
+        self.assertEqual((draft["state"], draft["draft"]), ("generating", "# A"))
         self.assertFalse(target.exists())
         (folder / "finish").write_text("end_turn")
         self.wait_for_draft(lambda snapshot: snapshot["state"] == "ready")

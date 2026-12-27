@@ -78,6 +78,7 @@ class Writer:
                 self.update = update
                 self.permission = permission
                 self.markdown = ""
+                self.message_id = None
                 self.overflow = False
 
             async def session_update(self, session_id, update, **kwargs):
@@ -87,10 +88,17 @@ class Writer:
                     text = update.content.text
                     if not self.markdown and re.match(r"^pi v\d", text):
                         return  # The Pi adapter announces its startup before the reply.
-                    if len(self.markdown) + len(text) > DRAFT_LIMIT:
+                    message_id = update.message_id
+                    # Codex sends progress and the page as separate messages without a newline between them.
+                    separator = ""
+                    if (self.message_id is not None and message_id is not None and message_id != self.message_id
+                            and not self.markdown.endswith("\n") and not text.startswith("\n")):
+                        separator = "\n"
+                    self.message_id = message_id
+                    if len(self.markdown) + len(separator) + len(text) > DRAFT_LIMIT:
                         self.overflow = True
                         return
-                    self.markdown += text
+                    self.markdown = f"{self.markdown}{separator}{text}"
                     # Some agents announce tool use before the Markdown starts.
                     if match := PAGE_START.search(self.markdown):
                         self.update(self.markdown[match.start():])

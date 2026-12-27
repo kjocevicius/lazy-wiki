@@ -30,7 +30,7 @@ on your `PATH` and [sign in to Codex](https://developers.openai.com/codex/auth/)
 Then run this from the repository you want to explore:
 
 ```bash
-lwiki serve --acp codex --acp-completion-only
+lwiki serve --acp codex
 ```
 
 In the browser, select a saved topic or enter a question on the home page and
